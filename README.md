@@ -94,6 +94,24 @@ If you already created the `clima_app` database before this change, open phpMyAd
 
 For a new database, run [database/clima_app_schema.sql](database/clima_app_schema.sql) instead; it already includes these fields. Your current database already has the `bio` and `personal_tags` fields required by the Edit Personal Info form.
 
+## Scheduled API data cleanup
+
+The CLI maintenance script removes expired weather cache entries and rate-limit counters in bounded batches. It uses the application's database connection and removes up to 500 rows from each table per run. Active cache refresh leases are preserved, so a request that is still refreshing an entry is not interrupted by cleanup.
+
+Run it manually from the project root:
+
+```sh
+php backend/maintenance/cleanup_api_data.php
+```
+
+For a deployed application, schedule it periodically with cron or the hosting provider's scheduler. Running it once per hour is a reasonable starting schedule. The scheduled command must use the same configured PHP environment as the application and have access to its database configuration and database. Adjust the schedule if a run regularly removes the full batch from either table, since more expired rows may then be waiting for a later run.
+
+Example hourly cron entry (replace both paths with the server's actual paths):
+
+```cron
+0 * * * * /usr/bin/php /absolute/path/to/clima-weather-app/backend/maintenance/cleanup_api_data.php
+```
+
 ## Project Structure
 
 clima-weather-app/

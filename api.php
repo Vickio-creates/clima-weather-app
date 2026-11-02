@@ -1,6 +1,21 @@
 <?php
 header("Content-Type: application/json; charset=utf-8");
 
+require_once __DIR__ . '/backend/helpers/api_rate_limits.php';
+require_once __DIR__ . '/backend/helpers/weather_api_cache.php';
+
+/** Keep endpoint errors as data until any active cache lease has been released. */
+final class ApiEndpointException extends RuntimeException
+{
+    public int $httpStatus;
+
+    public function __construct(int $httpStatus, string $message)
+    {
+        parent::__construct($message);
+        $this->httpStatus = $httpStatus;
+    }
+}
+
 function apiJsonError(int $status, string $message): void
 {
     http_response_code($status);
@@ -27,6 +42,7 @@ function requestOpenWeather(string $url): array
         return ["status" => 0, "data" => null, "failure" => "transport"];
     }
 
+    // These limits bound one provider call so the cache lease can be sized safely.
     curl_setopt_array($handle, [
         CURLOPT_RETURNTRANSFER => true,
         CURLOPT_CONNECTTIMEOUT => 3,
@@ -61,44 +77,46 @@ function requestOpenWeather(string $url): array
 
 function sendOpenWeatherError(array $response): void
 {
+    // Convert provider failures to fixed messages so credentials and raw bodies stay private.
     $failure = $response["failure"] ?? null;
     $status = (int) ($response["status"] ?? 0);
     $data = is_array($response["data"] ?? null) ? $response["data"] : [];
     $providerCode = isset($data["cod"]) ? apiOpenWeatherCode($data["cod"]) : 0;
 
     if ($failure === "timeout") {
-        apiJsonError(504, "The weather service timed out. Please try again.");
+        throw new ApiEndpointException(504, "The weather service timed out. Please try again.");
     }
 
     if ($failure === "transport") {
-        apiJsonError(502, "Could not connect to OpenWeather right now.");
+        throw new ApiEndpointException(502, "Could not connect to OpenWeather right now.");
     }
 
     if ($status === 404 || $providerCode === 404) {
-        apiJsonError(404, "City not found.");
+        throw new ApiEndpointException(404, "City not found.");
     }
 
     if (in_array($status, [401, 403], true) || in_array($providerCode, [401, 403], true)) {
-        apiJsonError(502, "Weather service authentication failed.");
+        throw new ApiEndpointException(502, "Weather service authentication failed.");
     }
 
     if ($status === 429 || $providerCode === 429) {
-        apiJsonError(503, "Weather service quota is temporarily unavailable.");
+        throw new ApiEndpointException(503, "Weather service quota is temporarily unavailable.");
     }
 
     if ($status >= 500 || $providerCode >= 500) {
-        apiJsonError(502, "Weather service is temporarily unavailable.");
+        throw new ApiEndpointException(502, "Weather service is temporarily unavailable.");
     }
 
     if ($failure === "invalid_json") {
-        apiJsonError(502, "OpenWeather returned an invalid response.");
+        throw new ApiEndpointException(502, "OpenWeather returned an invalid response.");
     }
 
-    apiJsonError(502, "Weather service rejected the request.");
+    throw new ApiEndpointException(502, "Weather service rejected the request.");
 }
 
 function validateOpenWeatherStatus(array $response): array
 {
+    // Only successful JSON objects continue to field validation and cache storage.
     $status = (int) ($response["status"] ?? 0);
     $data = $response["data"] ?? null;
 
@@ -111,14 +129,14 @@ function validateOpenWeatherStatus(array $response): array
     }
 
     if (!is_array($data)) {
-        apiJsonError(502, "OpenWeather returned an invalid response.");
+        throw new ApiEndpointException(502, "OpenWeather returned an invalid response.");
     }
 
     if (array_key_exists("cod", $data)) {
         $providerCode = apiOpenWeatherCode($data["cod"]);
 
         if ($providerCode === 0) {
-            apiJsonError(502, "OpenWeather returned an invalid response.");
+            throw new ApiEndpointException(502, "OpenWeather returned an invalid response.");
         }
 
         if ($providerCode !== 200) {
@@ -129,6 +147,7 @@ function validateOpenWeatherStatus(array $response): array
     return $data;
 }
 
+/** Accept finite JSON numbers and numeric strings, but reject arrays, NaN and infinity. */
 function apiIsFiniteNumeric($value): bool
 {
     if (
@@ -179,6 +198,7 @@ function apiOptionalIntegerInRangeIsValid(array $data, string $key, int $minimum
         floor($value) === $value;
 }
 
+/** Check both the forecast timestamp format and its real calendar and clock values. */
 function apiIsValidForecastDateTime(string $value): bool
 {
     if (!preg_match('/^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})$/D', $value, $parts)) {
@@ -239,6 +259,196 @@ function apiOptionalStringValue(array $data, string $key, string $fallback): str
     return $data[$key];
 }
 
+/** Validate the current-weather fields used by the response and its builders. */
+function apiValidateCurrentWeatherData(array $currentData, string $requestedCity): array
+{
+    $currentMain = $currentData["main"] ?? null;
+    $currentWeather = $currentData["weather"] ?? null;
+    $currentWeatherEntry = is_array($currentWeather) && isset($currentWeather[0])
+        ? $currentWeather[0]
+        : null;
+    $currentSystem = $currentData["sys"] ?? null;
+    $currentWind = $currentData["wind"] ?? [];
+    $currentClouds = $currentData["clouds"] ?? [];
+    $currentCity = $currentData["name"] ?? $requestedCity;
+
+    if (
+        !is_string($currentCity) ||
+        trim($currentCity) === "" ||
+        !is_array($currentMain) ||
+        !apiIsFiniteNumeric($currentMain["temp"] ?? null) ||
+        !is_array($currentWeather) ||
+        !isset($currentWeather[0]) ||
+        !is_array($currentWeatherEntry) ||
+        !is_string($currentWeatherEntry["main"] ?? null) ||
+        trim($currentWeatherEntry["main"]) === "" ||
+        !is_array($currentSystem) ||
+        !is_string($currentSystem["country"] ?? null) ||
+        !preg_match('/^[A-Za-z]{2}$/D', $currentSystem["country"]) ||
+        !is_array($currentWind) ||
+        !is_array($currentClouds) ||
+        !apiOptionalNumericIsValid($currentMain, "temp_max") ||
+        !apiOptionalNumericIsValid($currentMain, "temp_min") ||
+        !apiOptionalNumericIsValid($currentMain, "feels_like") ||
+        !apiOptionalNumericIsValid($currentMain, "humidity") ||
+        !apiOptionalNumericIsValid($currentWind, "speed") ||
+        !apiOptionalStringIsValid($currentWeatherEntry, "description") ||
+        !apiOptionalNumericIsValid($currentClouds, "all") ||
+        !apiOptionalNumericIsValid($currentData, "visibility") ||
+        !apiOptionalNumericIsValid($currentSystem, "sunrise") ||
+        !apiOptionalNumericIsValid($currentSystem, "sunset") ||
+        // OpenWeather reports timezone as seconds from UTC; this bound allows a full day either side.
+        !apiOptionalIntegerInRangeIsValid($currentData, "timezone", -86400, 86400)
+    ) {
+        throw new ApiEndpointException(502, "OpenWeather returned incomplete current weather data.");
+    }
+
+    return $currentData;
+}
+
+/** Validate and normalize every forecast record consumed by the builders. */
+function apiValidateAndNormalizeForecastItems($forecastItems): array
+{
+    if (!is_array($forecastItems) || !$forecastItems) {
+        throw new ApiEndpointException(502, "OpenWeather returned incomplete forecast data.");
+    }
+
+    $forecastValidationTime = time();
+
+    foreach ($forecastItems as $forecastIndex => $forecastItem) {
+        if (!is_array($forecastItem)) {
+            throw new ApiEndpointException(502, "OpenWeather returned incomplete forecast data.");
+        }
+
+        $forecastMain = $forecastItem["main"] ?? null;
+        $forecastWeather = $forecastItem["weather"] ?? null;
+        $forecastWeatherEntry = is_array($forecastWeather) && isset($forecastWeather[0])
+            ? $forecastWeather[0]
+            : null;
+
+        if (
+            !is_string($forecastItem["dt_txt"] ?? null) ||
+            !apiIsValidForecastDateTime($forecastItem["dt_txt"]) ||
+            !apiIsReasonableForecastTimestamp($forecastItem["dt"] ?? null, $forecastValidationTime) ||
+            !is_array($forecastMain) ||
+            !apiIsFiniteNumeric($forecastMain["temp"] ?? null) ||
+            !is_array($forecastWeather) ||
+            !isset($forecastWeather[0]) ||
+            !is_array($forecastWeatherEntry) ||
+            !is_string($forecastWeatherEntry["main"] ?? null) ||
+            trim($forecastWeatherEntry["main"]) === "" ||
+            !apiOptionalNumericIsValid($forecastMain, "temp_max") ||
+            !apiOptionalNumericIsValid($forecastMain, "temp_min") ||
+            !apiOptionalStringIsValid($forecastWeatherEntry, "description")
+        ) {
+            throw new ApiEndpointException(502, "OpenWeather returned incomplete forecast data.");
+        }
+
+        $forecastTimestamp = (int) ($forecastItem["dt"] + 0);
+
+        if (gmdate('Y-m-d H:i:s', $forecastTimestamp) !== $forecastItem["dt_txt"]) {
+            throw new ApiEndpointException(502, "OpenWeather returned incomplete forecast data.");
+        }
+
+        // Normalize accepted numeric strings before caching or passing them to builders.
+        $forecastItems[$forecastIndex]["dt"] = $forecastTimestamp;
+        $forecastItems[$forecastIndex]["main"]["temp"] = $forecastMain["temp"] + 0;
+
+        foreach (["temp_max", "temp_min"] as $temperatureKey) {
+            if (array_key_exists($temperatureKey, $forecastMain) && $forecastMain[$temperatureKey] !== null) {
+                $forecastItems[$forecastIndex]["main"][$temperatureKey] = $forecastMain[$temperatureKey] + 0;
+            }
+        }
+    }
+
+    return $forecastItems;
+}
+
+/**
+ * Read a validated cache entry or refresh it while holding a lease.
+ * Provider work begins only after a lease is acquired, and every error path
+ * releases that lease before the endpoint sends its terminating response.
+ */
+function apiWeatherDataFromCacheOrProvider(
+    PDO $pdo,
+    string $cacheType,
+    string $cacheKey,
+    callable $fetchProviderData,
+    callable $validateData
+): array {
+    $cachedData = climaWeatherCacheGet($pdo, $cacheKey);
+
+    if ($cachedData !== null) {
+        return $validateData($cachedData);
+    }
+
+    $leaseToken = climaWeatherCacheAcquireRefreshLease($pdo, $cacheKey, $cacheType);
+
+    if ($leaseToken === null) {
+        // A different request may have filled the cache after the first lookup.
+        // Recheck briefly; never call OpenWeather without owning the refresh lease.
+        for ($attempt = 0; $attempt < 5; $attempt++) {
+            usleep(100000);
+            $cachedData = climaWeatherCacheGet($pdo, $cacheKey);
+
+            if ($cachedData !== null) {
+                return $validateData($cachedData);
+            }
+        }
+
+        throw new ApiEndpointException(503, "Weather data is being refreshed. Please try again.");
+    }
+
+    try {
+        $providerData = $fetchProviderData();
+
+        if (!is_array($providerData)) {
+            throw new ApiEndpointException(502, "OpenWeather returned an invalid response.");
+        }
+
+        $validatedData = $validateData($providerData);
+
+        // Check encoding before storage so malformed provider text is reported as 502,
+        // rather than being mistaken for a database protection failure.
+        if (json_encode($validatedData) === false) {
+            throw new ApiEndpointException(502, "OpenWeather returned an invalid response.");
+        }
+
+        $ttlSeconds = climaWeatherCacheTtlSeconds($cacheType);
+        climaWeatherCacheStore(
+            $pdo,
+            $cacheKey,
+            $cacheType,
+            $validatedData,
+            $ttlSeconds,
+            $leaseToken,
+            false
+        );
+
+        $leaseToken = null;
+
+        return $validatedData;
+    } catch (Throwable $error) {
+        // The existing JSON error function calls exit(), so release before it is reached.
+        $tokenToRelease = $leaseToken;
+        $leaseToken = null;
+
+        if ($tokenToRelease !== null) {
+            try {
+                climaWeatherCacheReleaseRefreshLease($pdo, $cacheKey, $tokenToRelease);
+            } catch (Throwable $releaseError) {
+                throw new ClimaApiProtectionException(
+                    'Weather cache storage is unavailable.',
+                    0,
+                    $releaseError
+                );
+            }
+        }
+
+        throw $error;
+    }
+}
+
 $configPath = __DIR__ . '/config.php';
 
 if (!file_exists($configPath)) {
@@ -290,119 +500,82 @@ if ($hasCoordinates) {
     $weatherQuery = "q=" . urlencode($city);
 }
 
+$protectionPdo = null;
+
+try {
+    $identity = climaResolveRequestIdentity();
+    $protectionPdo = climaGetProtectionPdo();
+    $rateLimitRules = climaRateLimitRulesForRequest('weather', $identity);
+
+    // Count every valid request before looking in cache, so a cache hit cannot bypass limits.
+    if (!climaRateLimitConsume($protectionPdo, $rateLimitRules)) {
+        apiJsonError(429, "Too many weather requests. Please try again later.");
+    }
+} catch (ClimaApiProtectionException $error) {
+    apiJsonError(503, "Weather protection is temporarily unavailable.");
+} catch (Throwable $error) {
+    apiJsonError(503, "Weather protection is temporarily unavailable.");
+}
+
+// Keep the API credential in the upstream URL only; it is never part of a cache key.
 $apiKey = OPENWEATHER_API_KEY;
-
-/*
-  1. Current weather request
-*/
 $currentUrl = "https://api.openweathermap.org/data/2.5/weather?" . $weatherQuery . "&appid=" . urlencode($apiKey) . "&units=metric";
+$forecastUrl = "https://api.openweathermap.org/data/2.5/forecast?" . $weatherQuery . "&appid=" . urlencode($apiKey) . "&units=metric";
 
-$currentResponse = requestOpenWeather($currentUrl);
-$currentData = validateOpenWeatherStatus($currentResponse);
+// The HMAC key hides city and coordinate values in the database. The shared
+// request parameters keep equivalent provider requests in the same cache entry.
+$cacheParameters = [
+    'weather_query' => $weatherQuery,
+    'units' => 'metric',
+];
 
-$currentMain = $currentData["main"] ?? null;
-$currentWeather = $currentData["weather"] ?? null;
-$currentWeatherEntry = is_array($currentWeather) && isset($currentWeather[0])
-    ? $currentWeather[0]
-    : null;
-$currentSystem = $currentData["sys"] ?? null;
+try {
+    $currentCacheKey = climaBuildWeatherCacheKey('current_weather', $cacheParameters);
+    $forecastCacheKey = climaBuildWeatherCacheKey('forecast', $cacheParameters);
+
+    $currentData = apiWeatherDataFromCacheOrProvider(
+        $protectionPdo,
+        'current_weather',
+        $currentCacheKey,
+        static function () use ($currentUrl): array {
+            return validateOpenWeatherStatus(requestOpenWeather($currentUrl));
+        },
+        static function (array $data) use ($city): array {
+            return apiValidateCurrentWeatherData($data, $city);
+        }
+    );
+
+    $forecastItems = apiWeatherDataFromCacheOrProvider(
+        $protectionPdo,
+        'forecast',
+        $forecastCacheKey,
+        static function () use ($forecastUrl): array {
+            $data = validateOpenWeatherStatus(requestOpenWeather($forecastUrl));
+            $items = $data['list'] ?? null;
+
+            if (!is_array($items)) {
+                throw new ApiEndpointException(502, "OpenWeather returned incomplete forecast data.");
+            }
+
+            return $items;
+        },
+        'apiValidateAndNormalizeForecastItems'
+    );
+} catch (ApiEndpointException $error) {
+    apiJsonError($error->httpStatus, $error->getMessage());
+} catch (ClimaApiProtectionException $error) {
+    apiJsonError(503, "Weather protection is temporarily unavailable.");
+} catch (Throwable $error) {
+    apiJsonError(500, "The weather request could not be completed.");
+}
+
+$currentMain = $currentData["main"];
+$currentWeatherEntry = $currentData["weather"][0];
+$currentSystem = $currentData["sys"];
 $currentWind = $currentData["wind"] ?? [];
 $currentClouds = $currentData["clouds"] ?? [];
 $currentCity = $currentData["name"] ?? $city;
-
-if (
-    !is_string($currentCity) ||
-    trim($currentCity) === "" ||
-    !is_array($currentMain) ||
-    !apiIsFiniteNumeric($currentMain["temp"] ?? null) ||
-    !is_array($currentWeather) ||
-    !isset($currentWeather[0]) ||
-    !is_array($currentWeatherEntry) ||
-    !is_string($currentWeatherEntry["main"] ?? null) ||
-    trim($currentWeatherEntry["main"]) === "" ||
-    !is_array($currentSystem) ||
-    !is_string($currentSystem["country"] ?? null) ||
-    !preg_match('/^[A-Za-z]{2}$/D', $currentSystem["country"]) ||
-    !is_array($currentWind) ||
-    !is_array($currentClouds) ||
-    !apiOptionalNumericIsValid($currentMain, "temp_max") ||
-    !apiOptionalNumericIsValid($currentMain, "temp_min") ||
-    !apiOptionalNumericIsValid($currentMain, "feels_like") ||
-    !apiOptionalNumericIsValid($currentMain, "humidity") ||
-    !apiOptionalNumericIsValid($currentWind, "speed") ||
-    !apiOptionalStringIsValid($currentWeatherEntry, "description") ||
-    !apiOptionalNumericIsValid($currentClouds, "all") ||
-    !apiOptionalNumericIsValid($currentData, "visibility") ||
-    !apiOptionalNumericIsValid($currentSystem, "sunrise") ||
-    !apiOptionalNumericIsValid($currentSystem, "sunset") ||
-    // OpenWeather reports timezone as seconds from UTC; this broad bound allows a full day either side.
-    !apiOptionalIntegerInRangeIsValid($currentData, "timezone", -86400, 86400)
-) {
-    apiJsonError(502, "OpenWeather returned incomplete current weather data.");
-}
-
 $timezoneOffset = (int) apiOptionalNumericValue($currentData, "timezone", 0);
-
-/*
-2. Forecast request
-*/
-$forecastUrl = "https://api.openweathermap.org/data/2.5/forecast?" . $weatherQuery . "&appid=" . urlencode($apiKey) . "&units=metric";
-
-$forecastResponse = requestOpenWeather($forecastUrl);
-$forecastData = validateOpenWeatherStatus($forecastResponse);
-
-if (!isset($forecastData["list"]) || !is_array($forecastData["list"]) || !$forecastData["list"]) {
-    apiJsonError(502, "OpenWeather returned incomplete forecast data.");
-}
-
-$forecastItems = $forecastData["list"];
-$forecastValidationTime = time();
-
-foreach ($forecastItems as $forecastIndex => $forecastItem) {
-    if (!is_array($forecastItem)) {
-        apiJsonError(502, "OpenWeather returned incomplete forecast data.");
-    }
-
-    $forecastMain = $forecastItem["main"] ?? null;
-    $forecastWeather = $forecastItem["weather"] ?? null;
-    $forecastWeatherEntry = is_array($forecastWeather) && isset($forecastWeather[0])
-        ? $forecastWeather[0]
-        : null;
-
-    if (
-        !is_string($forecastItem["dt_txt"] ?? null) ||
-        !apiIsValidForecastDateTime($forecastItem["dt_txt"]) ||
-        !apiIsReasonableForecastTimestamp($forecastItem["dt"] ?? null, $forecastValidationTime) ||
-        !is_array($forecastMain) ||
-        !apiIsFiniteNumeric($forecastMain["temp"] ?? null) ||
-        !is_array($forecastWeather) ||
-        !isset($forecastWeather[0]) ||
-        !is_array($forecastWeatherEntry) ||
-        !is_string($forecastWeatherEntry["main"] ?? null) ||
-        trim($forecastWeatherEntry["main"]) === "" ||
-        !apiOptionalNumericIsValid($forecastMain, "temp_max") ||
-        !apiOptionalNumericIsValid($forecastMain, "temp_min") ||
-        !apiOptionalStringIsValid($forecastWeatherEntry, "description")
-    ) {
-        apiJsonError(502, "OpenWeather returned incomplete forecast data.");
-    }
-
-    $forecastTimestamp = (int) ($forecastItem["dt"] + 0);
-
-    if (gmdate('Y-m-d H:i:s', $forecastTimestamp) !== $forecastItem["dt_txt"]) {
-        apiJsonError(502, "OpenWeather returned incomplete forecast data.");
-    }
-
-    // Normalize accepted numeric strings before the builders use or serialize them.
-    $forecastItems[$forecastIndex]["dt"] = $forecastTimestamp;
-    $forecastItems[$forecastIndex]["main"]["temp"] = $forecastMain["temp"] + 0;
-
-    foreach (["temp_max", "temp_min"] as $temperatureKey) {
-        if (array_key_exists($temperatureKey, $forecastMain) && $forecastMain[$temperatureKey] !== null) {
-            $forecastItems[$forecastIndex]["main"][$temperatureKey] = $forecastMain[$temperatureKey] + 0;
-        }
-    }
-}
 
 $forecast = buildDailyForecast($forecastItems);
 $hourly = buildHourlyForecast($forecastItems);
