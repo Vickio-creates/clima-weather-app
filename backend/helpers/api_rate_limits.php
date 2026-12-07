@@ -137,6 +137,32 @@ function climaRateLimitRulesForRequest(string $endpoint, array $identity): array
             ]];
     }
 
+    if ($endpoint === 'recommendations') {
+        // A user can request recommendations while visiting several pages or
+        // refreshing one page; these limits still bound costly Python workers.
+        return [
+            [
+                'scope' => 'recommendations_ip_aggregate',
+                'bucket_key' => $ipKey,
+                'limit' => 60,
+                'window_seconds' => 60,
+            ],
+            $principalType === 'authenticated'
+                ? [
+                    'scope' => 'recommendations_user',
+                    'bucket_key' => $principalKey,
+                    'limit' => 12,
+                    'window_seconds' => 60,
+                ]
+                : [
+                    'scope' => 'recommendations_anonymous_ip',
+                    'bucket_key' => $ipKey,
+                    'limit' => 6,
+                    'window_seconds' => 60,
+                ],
+        ];
+    }
+
     throw new InvalidArgumentException('Unsupported Clima API rate-limit endpoint.');
 }
 

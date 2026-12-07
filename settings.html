@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Clima — Settings</title>
+
+    <link rel="stylesheet" href="style/app-pages.css" />
+    <link rel="stylesheet" href="style/profile/profile-base.css" />
+    <link rel="stylesheet" href="style/profile/profile-sidebar.css" />
+    <link rel="stylesheet" href="style/profile/profile-responsive.css" />
+    <link rel="stylesheet" href="style/settings/settings.css" />
+
+    <script src="https://unpkg.com/lucide@latest" defer></script>
+    <script src="scripts/auth.js" defer></script>
+
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@100..900&amp;display=swap" rel="stylesheet" />
+</head>
+<body class="clima-app-page" data-require-auth="true">
+    <div class="app-shell settings-shell">
+        <aside class="app-sidebar" aria-label="Main sidebar navigation">
+            <a href="app.html" class="sidebar-brand" aria-label="Clima Home">
+                <span class="brand-mark"><i data-lucide="cloud" aria-hidden="true"></i></span>
+                <span>Clima</span>
+            </a>
+
+            <nav class="sidebar-nav" aria-label="Main navigation">
+                <a href="app.html" class="sidebar-link"><i data-lucide="home" aria-hidden="true"></i><span>Home</span></a>
+                <a href="forecast.html" class="sidebar-link"><i data-lucide="cloud-sun" aria-hidden="true"></i><span>Forecast</span></a>
+                <a href="assistant-chat.html" class="sidebar-link"><i data-lucide="message-circle" aria-hidden="true"></i><span>Weather Assistant</span></a>
+                <a href="alerts.html" class="sidebar-link"><i data-lucide="bell" aria-hidden="true"></i><span>Alerts</span></a>
+                <a href="recommendations.html" class="sidebar-link"><i data-lucide="sparkles" aria-hidden="true"></i><span>Recommendations</span></a>
+
+                <div class="sidebar-divider" aria-hidden="true"></div>
+
+                <a href="profile.html" class="sidebar-link"><i data-lucide="user" aria-hidden="true"></i><span>Profile</span></a>
+                <a href="settings.html" class="sidebar-link active" aria-current="page"><i data-lucide="settings" aria-hidden="true"></i><span>Settings</span></a>
+            </nav>
+
+            <button type="button" class="sidebar-logout" data-logout aria-label="Log out of Clima">
+                <i data-lucide="log-out" aria-hidden="true"></i><span>Log out</span>
+            </button>
+        </aside>
+
+        <main class="app-main settings-main">
+            <div class="settings-page">
+                <header class="settings-header">
+                    <p class="settings-eyebrow">ACCOUNT &amp; PREFERENCES</p>
+                    <h1>Settings</h1>
+                    <p>Manage your Clima account and personalization using the controls in your Profile.</p>
+                </header>
+
+                <nav class="settings-card-grid" aria-label="Settings sections">
+                    <a class="settings-card" href="profile-edit.html">
+                        <span class="settings-card-icon" aria-hidden="true"><i data-lucide="user-round"></i></span>
+                        <span class="settings-card-copy">
+                            <strong>Personal Information</strong>
+                            <span>Update your name, email, primary location, activity, and profile details.</span>
+                            <span class="settings-card-action">Edit personal information <i data-lucide="arrow-up-right" aria-hidden="true"></i></span>
+                        </span>
+                    </a>
+
+                    <a class="settings-card" href="profile.html#preferences">
+                        <span class="settings-card-icon" aria-hidden="true"><i data-lucide="cloud-sun"></i></span>
+                        <span class="settings-card-copy">
+                            <strong>Weather Preferences</strong>
+                            <span>Choose the activities and weather sensitivities Clima should consider.</span>
+                            <span class="settings-card-action">Manage weather preferences <i data-lucide="arrow-up-right" aria-hidden="true"></i></span>
+                        </span>
+                    </a>
+
+                    <a class="settings-card" href="profile.html#preferences">
+                        <span class="settings-card-icon" aria-hidden="true"><i data-lucide="message-circle"></i></span>
+                        <span class="settings-card-copy">
+                            <strong>Assistant Preferences</strong>
+                            <span>Set your preferred Assistant response length and tone.</span>
+                            <span class="settings-card-action">Manage Assistant preferences <i data-lucide="arrow-up-right" aria-hidden="true"></i></span>
+                        </span>
+                    </a>
+
+                    <a class="settings-card" href="profile.html#notifications">
+                        <span class="settings-card-icon" aria-hidden="true"><i data-lucide="bell-ring"></i></span>
+                        <span class="settings-card-copy">
+                            <strong>Notification Settings</strong>
+                            <span>Choose alert categories, notification options, and quiet hours.</span>
+                            <span class="settings-card-action">Manage notifications <i data-lucide="arrow-up-right" aria-hidden="true"></i></span>
+                        </span>
+                    </a>
+
+                    <a class="settings-card" href="profile.html#security">
+                        <span class="settings-card-icon" aria-hidden="true"><i data-lucide="shield-check"></i></span>
+                        <span class="settings-card-copy">
+                            <strong>Password &amp; Security</strong>
+                            <span>Change your password and review Clima account security guidance.</span>
+                            <span class="settings-card-action">Open security settings <i data-lucide="arrow-up-right" aria-hidden="true"></i></span>
+                        </span>
+                    </a>
+                </nav>
+            </div>
+        </main>
+    </div>
+</body>
+</html>

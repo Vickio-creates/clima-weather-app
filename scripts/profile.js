@@ -1,8 +1,8 @@
 // Find all profile tab buttons: Personal Info, Preferences, Notifications, Security.
-const tabs = document.querySelectorAll("[data-profile-tab]");
+const tabs = Array.from(document.querySelectorAll("[data-profile-tab]"));
 
 // Find all profile panels/sections that belong to the tabs.
-const panels = document.querySelectorAll("[data-profile-panel]");
+const panels = Array.from(document.querySelectorAll("[data-profile-panel]"));
 
 // Find all selectable preference buttons, such as Student, Sensitive to Cold, Warm Clothing.
 const preferenceButtons = document.querySelectorAll("button.profile-pill");
@@ -104,38 +104,59 @@ if (changePasswordButton && passwordChangeStatus) {
 }
 
 
-// Go through each tab button one by one.
+function activateProfileTab(selectedTab) {
+    const matchingTab = tabs.find((tab) => tab.dataset.profileTab === selectedTab);
+    if (!matchingTab) return false;
+
+    tabs.forEach((tab) => tab.classList.toggle("active", tab === matchingTab));
+    panels.forEach((panel) => {
+        const isActive = panel.dataset.profilePanel === selectedTab;
+        panel.hidden = !isActive;
+        panel.classList.toggle("active", isActive);
+    });
+    return true;
+}
+
+function getProfileTabFromHash() {
+    const fragment = window.location.hash.slice(1);
+    if (!fragment) return "personal";
+    return tabs.some((tab) => tab.dataset.profileTab === fragment) ? fragment : null;
+}
+
+function syncProfileTabWithLocation() {
+    const selectedTab = getProfileTabFromHash();
+    if (selectedTab) {
+        activateProfileTab(selectedTab);
+        return;
+    }
+
+    activateProfileTab("personal");
+    // Remove an unsupported fragment so the URL reflects the visible default tab.
+    if (window.history?.replaceState) {
+        window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
+    }
+}
+
+// Profile tab names are URL fragments so Settings links and browser history share one source.
 tabs.forEach((tab) => {
-    // Add a click event to each tab.
     tab.addEventListener("click", () => {
-        // Get the value of the clicked tab, for example: personal or preferences.
         const selectedTab = tab.dataset.profileTab;
+        if (!activateProfileTab(selectedTab)) return;
 
-        // Remove the active class from all tabs.
-        tabs.forEach((singleTab) => {
-            singleTab.classList.remove("active");
-        });
-
-        // Add the active class to the tab that was clicked.
-        tab.classList.add("active");
-
-        // Hide all profile panels before showing the selected one.
-        panels.forEach((singlePanel) => {
-            singlePanel.hidden = true;
-            singlePanel.classList.remove("active");
-        });
-
-        // Find the panel that matches the clicked tab.
-        // Example: if selectedTab is "preferences", this finds data-profile-panel="preferences".
-        const activePanel = document.querySelector(`[data-profile-panel="${selectedTab}"]`);
-
-        // If the matching panel exists, show it.
-        if (activePanel) {
-            activePanel.hidden = false;
-            activePanel.classList.add("active");
+        const nextHash = `#${selectedTab}`;
+        if (window.location.hash !== nextHash && window.history?.pushState) {
+            window.history.pushState(
+                null,
+                "",
+                `${window.location.pathname}${window.location.search}${nextHash}`,
+            );
         }
     });
 });
+
+window.addEventListener("popstate", syncProfileTabWithLocation);
+window.addEventListener("hashchange", syncProfileTabWithLocation);
+syncProfileTabWithLocation();
 
 
 // Go through each preference button one by one.
@@ -665,9 +686,29 @@ function formatProfileWeatherTime(unixTime, timezoneOffset) {
     ).padStart(2, "0")}`;
 }
 
+/**
+ * Extract only the city name from a saved location string like "Klaipėda, Lithuania".
+ */
+function getProfileCityFromLocation(location) {
+    return String(location || "Klaipėda")
+        .split(",")[0]
+        .trim();
+}
+
+/**
+ * Load weather for the user's saved primary location.
+ * Architectural decision: In accordance with project requirements, the profile page
+ * weather overview must ALWAYS represent the user's saved primary profile location
+ * (stored in MySQL user_profiles.default_location), rather than any temporary
+ * dashboard search or browser GPS coordinate.
+ */
 async function loadProfileWeather() {
     try {
-        const response = await fetch("api.php?city=Klaipeda");
+        const user = typeof requireClimaAuth === "function" ? await requireClimaAuth() : null;
+        const primaryLocation = user?.location || "Klaipėda, Lithuania";
+        const city = getProfileCityFromLocation(primaryLocation);
+
+        const response = await fetch(`api.php?city=${encodeURIComponent(city)}`);
         const data = await response.json();
 
         if (!response.ok) {

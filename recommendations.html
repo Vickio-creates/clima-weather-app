@@ -24,6 +24,7 @@
     <script src="https://unpkg.com/lucide@latest" defer></script>
     <script src="scripts/auth.js" defer></script>
     <script src="scripts/clima-pages.js" defer></script>
+    <script src="scripts/location-context.js" defer></script>
     <script src="scripts/recommendations.js" defer></script>
 
     <!-- Google Font -->
@@ -50,17 +51,17 @@
                     <span>Home</span>
                 </a>
 
-                <a href="forecast-hourly.html" class="sidebar-link">
+                <a href="forecast.html" class="sidebar-link">
                     <i data-lucide="cloud-sun"></i>
                     <span>Forecast</span>
                 </a>
 
                 <a href="assistant-chat.html" class="sidebar-link">
                     <i data-lucide="message-circle"></i>
-                    <span>Assistant Chat</span>
+                    <span>Weather Assistant</span>
                 </a>
 
-                <a href="alert-heavy-rain.html" class="sidebar-link">
+                <a href="alerts.html" class="sidebar-link">
                     <i data-lucide="bell"></i>
                     <span>Alerts</span>
                 </a>
@@ -119,7 +120,7 @@
 
                 <div>
                     <p class="recommendations-label">Current weather for</p>
-                    <h2 id="recommendation-location" data-user-location>Klaipėda, Lithuania</h2>
+                    <h2 id="recommendation-location">Loading location...</h2>
                     <p id="recommendation-weather-detail">
                         Load recommendations to get current weather guidance.
                     </p>

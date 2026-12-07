@@ -1,0 +1,297 @@
+/**
+ * Clima Weather Assistant — Right Weather Panel Styles
+ * =====================================================
+ * Displays live weather context alongside the conversation:
+ * - Current weather header and data badge
+ * - Active location card with map pin icon
+ * - Primary temperature and condition hero card
+ * - Atmospheric conditions list (humidity, wind, extremes, pop)
+ */
+
+/* 1. Header */
+.weather-panel-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 0 4px 6px;
+}
+
+.weather-panel-header h2 {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--clima-navy, #0b1d34);
+}
+
+.weather-panel-source {
+    font-size: 11px;
+    font-weight: 700;
+    color: #1e56a7;
+    background: rgba(45, 108, 223, 0.1);
+    padding: 3px 8px;
+    border-radius: 6px;
+    letter-spacing: 0.02em;
+}
+
+/* 2. Common Card Surface */
+.weather-panel-card {
+    background: #ffffff;
+    border: 1px solid var(--clima-border, rgba(16, 32, 58, 0.09));
+    border-radius: 20px;
+    padding: 20px;
+    box-shadow: 0 4px 16px rgba(16, 32, 58, 0.03);
+    transition: transform 0.2s ease, box-shadow 0.2s ease;
+}
+
+/* 3. Location Card */
+.weather-panel-card.location-card {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    background: #ffffff;
+}
+
+.weather-panel-icon {
+    width: 44px;
+    height: 44px;
+    border-radius: 13px;
+    background: rgba(45, 108, 223, 0.08);
+    color: var(--clima-blue, #2d6cdf);
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+}
+
+.weather-panel-icon svg {
+    width: 20px;
+    height: 20px;
+}
+
+.weather-panel-location-details {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.weather-panel-label {
+    font-size: 11px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--assistant-muted, #59677a);
+}
+
+.weather-panel-city {
+    margin: 3px 0 0;
+    font-size: 17px;
+    font-weight: 800;
+    color: var(--clima-navy, #0b1d34);
+    letter-spacing: -0.01em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.weather-panel-country {
+    margin: 2px 0 0;
+    font-size: 13px;
+    color: var(--assistant-muted, #59677a);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* 4. Primary Temperature & Condition Card */
+.weather-panel-card.primary-weather-card {
+    background: linear-gradient(145deg, #ffffff 0%, #f4f8ff 100%);
+    border-color: rgba(45, 108, 223, 0.15);
+}
+
+.primary-weather-row {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+}
+
+.assistant-weather-panel .weather-condition-icon {
+    /* Match the Profile weather card's open, amber icon treatment. */
+    width: 64px;
+    height: 64px;
+    border-radius: 0;
+    background: transparent;
+    color: #ffb626;
+    display: grid;
+    place-items: center;
+    flex: 0 0 64px;
+}
+
+.assistant-weather-panel .weather-condition-icon svg {
+    width: 58px;
+    height: 58px;
+    stroke-width: 1.55;
+}
+
+@media (max-width: 640px) {
+    /* Keep the larger icon from competing with the temperature on phones. */
+    .assistant-weather-panel .weather-condition-icon {
+        width: 58px;
+        height: 58px;
+        flex-basis: 58px;
+    }
+
+    .assistant-weather-panel .weather-condition-icon svg {
+        width: 52px;
+        height: 52px;
+    }
+}
+
+.primary-temp-box {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.weather-panel-temp {
+    font-size: 38px;
+    font-weight: 900;
+    color: var(--clima-navy, #0b1d34);
+    line-height: 1;
+    letter-spacing: -0.03em;
+}
+
+.weather-panel-condition {
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--assistant-muted, #59677a);
+    text-transform: capitalize;
+}
+
+.primary-sub-row {
+    margin-top: 16px;
+    padding-top: 12px;
+    border-top: 1px solid rgba(16, 32, 58, 0.07);
+    font-size: 13px;
+    color: var(--assistant-muted, #59677a);
+}
+
+.primary-sub-row strong {
+    color: var(--clima-navy, #0b1d34);
+    font-weight: 700;
+}
+
+/* 5. Atmospheric Conditions Card */
+.weather-panel-card.metrics-card {
+    background: #ffffff;
+}
+
+.metrics-heading {
+    margin: 0 0 12px;
+    font-size: 11px;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--assistant-muted, #59677a);
+}
+
+.weather-metrics-list {
+    display: flex;
+    flex-direction: column;
+}
+
+.weather-metric-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 10px 0;
+    border-bottom: 1px solid rgba(16, 32, 58, 0.06);
+    font-size: 13px;
+}
+
+.weather-metric-row:last-child {
+    border-bottom: none;
+    padding-bottom: 2px;
+}
+
+.metric-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--assistant-muted, #59677a);
+    font-weight: 500;
+}
+
+.metric-label svg {
+    width: 15px;
+    height: 15px;
+    color: var(--clima-blue, #2d6cdf);
+    flex-shrink: 0;
+}
+
+.metric-value {
+    color: var(--clima-navy, #0b1d34);
+    font-weight: 700;
+}
+
+/* Keep each period distinct while reusing the Profile forecast card's layout. */
+.assistant-weather-panel .today-glance-card > .metrics-heading {
+    margin-bottom: 14px;
+    color: #111827;
+    font-size: 16px;
+    line-height: 1.3;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    text-transform: none;
+}
+
+.assistant-weather-panel .today-glance-list {
+    display: grid;
+    gap: 8px;
+}
+
+.assistant-weather-panel .today-glance-list > .weather-metric-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 29px auto;
+    align-items: center;
+    gap: 8px;
+    min-height: 50px;
+    padding: 0 10px;
+    border: 1px solid rgba(16, 32, 58, 0.11);
+    border-radius: 11px;
+    font-size: 13px;
+}
+
+.assistant-weather-panel .today-glance-list .metric-label {
+    min-width: 0;
+    color: #596987;
+    font-size: 13px;
+    font-weight: 700;
+}
+
+.assistant-weather-panel .today-glance-list > .weather-metric-row > i,
+.assistant-weather-panel .today-glance-list > .weather-metric-row > svg {
+    width: 25px;
+    height: 25px;
+    justify-self: center;
+    color: #ffb626;
+    stroke-width: 1.6;
+}
+
+.assistant-weather-panel .today-glance-list > .weather-metric-row:nth-child(3) > i,
+.assistant-weather-panel .today-glance-list > .weather-metric-row:nth-child(3) > svg {
+    color: #21a56e;
+}
+
+.assistant-weather-panel .today-glance-list > .weather-metric-row:nth-child(4) > i,
+.assistant-weather-panel .today-glance-list > .weather-metric-row:nth-child(4) > svg {
+    color: #68748e;
+}
+
+.assistant-weather-panel .today-glance-list .metric-value {
+    color: #111827;
+    font-size: 13px;
+    font-weight: 800;
+    text-align: right;
+    white-space: nowrap;
+}

@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Clima — Weather Assistant</title>
+
+    <!-- Main app styles -->
+    <link rel="stylesheet" href="style/app-pages.css" />
+
+    <!-- Shared app typography and base layout -->
+    <link rel="stylesheet" href="style/profile/profile-base.css" />
+
+    <!-- Shared sidebar layout styles -->
+    <link rel="stylesheet" href="style/profile/profile-sidebar.css" />
+
+    <!-- Weather Assistant styles -->
+    <link rel="stylesheet" href="style/assistant/assistant-layout.css" />
+    <link rel="stylesheet" href="style/assistant/assistant-chat.css" />
+    <link rel="stylesheet" href="style/assistant/assistant-panel.css" />
+    <link rel="stylesheet" href="style/assistant/assistant-responsive.css" />
+
+    <!-- Icons and scripts -->
+    <script src="https://unpkg.com/lucide@latest" defer></script>
+    <script src="scripts/auth.js" defer></script>
+    <script src="scripts/clima-pages.js" defer></script>
+    <script src="scripts/location-context.js" defer></script>
+    <script src="scripts/assistant.js" defer></script>
+
+    <!-- Google Font -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap" rel="stylesheet" />
+</head>
+
+<body class="clima-app-page" data-require-auth="true">
+    <div class="app-shell assistant-shell">
+
+        <!-- 1. LEFT SIDEBAR NAVIGATION -->
+        <aside class="app-sidebar" aria-label="Main sidebar navigation">
+            <a href="app.html" class="sidebar-brand" aria-label="Clima Home">
+                <span class="brand-mark">
+                    <i data-lucide="cloud"></i>
+                </span>
+                <span>Clima</span>
+            </a>
+
+            <nav class="sidebar-nav" aria-label="Main navigation">
+                <a href="app.html" class="sidebar-link">
+                    <i data-lucide="home"></i>
+                    <span>Home</span>
+                </a>
+
+                <a href="forecast.html" class="sidebar-link">
+                    <i data-lucide="cloud-sun"></i>
+                    <span>Forecast</span>
+                </a>
+
+                <a href="assistant-chat.html" class="sidebar-link active" aria-current="page">
+                    <i data-lucide="message-circle"></i>
+                    <span>Weather Assistant</span>
+                </a>
+
+                <a href="alerts.html" class="sidebar-link">
+                    <i data-lucide="bell"></i>
+                    <span>Alerts</span>
+                </a>
+
+                <a href="recommendations.html" class="sidebar-link">
+                    <i data-lucide="sparkles"></i>
+                    <span>Recommendations</span>
+                </a>
+
+                <div class="sidebar-divider" aria-hidden="true"></div>
+
+                <a href="profile.html" class="sidebar-link">
+                    <i data-lucide="user"></i>
+                    <span>Profile</span>
+                </a>
+
+                <a href="settings.html" class="sidebar-link">
+                    <i data-lucide="settings"></i>
+                    <span>Settings</span>
+                </a>
+            </nav>
+
+            <button type="button" class="sidebar-logout" data-logout aria-label="Log out of Clima">
+                <i data-lucide="log-out"></i>
+                <span>Log out</span>
+            </button>
+        </aside>
+
+        <!-- 2. CENTRAL CONVERSATION AREA -->
+        <main class="assistant-chat-main" aria-label="Weather Assistant conversation">
+            <header class="assistant-chat-header">
+                <div class="assistant-header-user">
+                    <div class="profile-avatar" aria-label="Profile avatar">
+                        <img data-user-avatar-image alt="" hidden />
+                        <span class="profile-avatar-fallback" data-user-avatar-fallback data-user-avatar-initial>U</span>
+                    </div>
+                    <div class="assistant-header-text">
+                        <div class="assistant-user-row">
+                            <h1 class="assistant-user-name" data-user-name>User</h1>
+                            <span class="assistant-status-badge">
+                                <span class="status-dot" aria-hidden="true"></span>
+                                Ready
+                            </span>
+                        </div>
+                        <p class="assistant-subtitle">Your conversation with Clima</p>
+                    </div>
+                </div>
+
+                <div class="assistant-header-actions">
+                    <span class="assistant-start-info" id="assistant-conversation-started"></span>
+                    <button type="button" class="assistant-clear-btn" id="assistant-clear-btn" aria-label="Clear conversation history">
+                        <i data-lucide="trash-2"></i>
+                        <span>Clear conversation</span>
+                    </button>
+                </div>
+            </header>
+
+            <!-- Scrollable Messages Container -->
+            <section class="assistant-messages-container" id="assistant-messages-container" role="log" aria-live="polite" aria-label="Conversation message history">
+
+                <!-- Welcome State (Displayed when history is empty) -->
+                <div class="assistant-welcome-card" id="assistant-welcome-card">
+                    <div class="assistant-welcome-header">
+                        <span class="assistant-cloud-avatar" aria-hidden="true">
+                            <i data-lucide="cloud"></i>
+                        </span>
+                        <div>
+                            <h2>Clima Weather Assistant</h2>
+                            <span class="assistant-welcome-badge">Rule-Based Weather Assistant</span>
+                        </div>
+                    </div>
+
+                    <div class="assistant-welcome-body">
+                        <p>Hello! I'm Clima, your personal weather assistant. I can help you understand the weather, choose suitable clothing, and plan your outdoor activities. What would you like to know today?</p>
+                    </div>
+
+                    <!-- Suggested Prompts / Question Pills -->
+                    <div class="assistant-suggestions" aria-label="Suggested questions">
+                        <p class="assistant-suggestions-title">Suggested questions:</p>
+                        <div class="assistant-suggestion-pills">
+                            <button type="button" class="assistant-suggestion-pill">What is the weather like today?</button>
+                            <button type="button" class="assistant-suggestion-pill">Will it rain tomorrow?</button>
+                            <button type="button" class="assistant-suggestion-pill">What should I wear today?</button>
+                            <button type="button" class="assistant-suggestion-pill">Is it a good day for outdoor activities?</button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Live Message List Target -->
+                <div class="assistant-messages-list" id="assistant-messages-list">
+                    <!-- Message items dynamically populated by scripts/assistant.js:
+                         - Assistant Message: .assistant-message.role-assistant (with .assistant-cloud-avatar, .message-bubble, .message-time)
+                         - User Message: .assistant-message.role-user (with .message-bubble, .message-time)
+                    -->
+                </div>
+
+                <!-- Typing / Processing Indicator -->
+                <div class="assistant-typing-indicator" id="assistant-typing-indicator" hidden aria-label="Clima is generating a response">
+                    <span class="assistant-cloud-avatar" aria-hidden="true">
+                        <i data-lucide="cloud"></i>
+                    </span>
+                    <div class="typing-bubble">
+                        <span class="typing-dot"></span>
+                        <span class="typing-dot"></span>
+                        <span class="typing-dot"></span>
+                    </div>
+                </div>
+
+                <div id="assistant-scroll-anchor" aria-hidden="true"></div>
+            </section>
+
+            <!-- Message Input Bar -->
+            <footer class="assistant-input-footer">
+                <form class="assistant-input-form" id="assistant-input-form" aria-label="Send a message to Weather Assistant">
+                    <div class="assistant-input-box">
+                        <input
+                            type="text"
+                            id="assistant-message-input"
+                            class="assistant-message-input"
+                            placeholder="Ask Clima about the weather..."
+                            maxlength="500"
+                            autocomplete="off"
+                            required
+                            aria-label="Ask Clima a weather question"
+                        />
+                        <button type="submit" id="assistant-send-btn" class="assistant-send-btn" aria-label="Send question">
+                            <i data-lucide="send"></i>
+                        </button>
+                    </div>
+                </form>
+            </footer>
+        </main>
+
+        <!-- 3. RIGHT WEATHER PANEL -->
+        <aside class="assistant-weather-panel" aria-label="Weather details">
+            <!-- The selected location stays first so the context is clear for every weather value below. -->
+            <section class="weather-panel-card location-card">
+                <div class="weather-panel-icon" aria-hidden="true">
+                    <i data-lucide="map-pin"></i>
+                </div>
+                <div class="weather-panel-location-details">
+                    <h3 class="weather-panel-label">Selected Location</h3>
+                    <p class="weather-panel-city" id="weather-panel-city">--</p>
+                    <p class="weather-panel-country" id="weather-panel-country">--</p>
+                </div>
+            </section>
+
+            <!-- Existing weather IDs remain in place for the current panel controller. -->
+            <section class="weather-panel-card primary-weather-card">
+                <h3 class="metrics-heading">Current Weather</h3>
+                <div class="primary-weather-row">
+                    <div class="weather-condition-icon" id="weather-panel-condition-icon" aria-hidden="true">
+                        <i id="weather-panel-current-icon" data-lucide="circle-help"></i>
+                    </div>
+                    <div class="primary-temp-box">
+                        <span class="weather-panel-temp" id="weather-panel-temp">--°C</span>
+                        <span class="weather-panel-condition" id="weather-panel-condition">--</span>
+                    </div>
+                </div>
+                <div class="primary-sub-row">
+                    <span>Feels like <strong id="weather-panel-feels-like">--°C</strong></span>
+                </div>
+
+                <div class="weather-metrics-list">
+                    <div class="weather-metric-row">
+                        <span class="metric-label">
+                            <i data-lucide="droplets" aria-hidden="true"></i>
+                            Humidity
+                        </span>
+                        <strong class="metric-value" id="weather-panel-humidity">--%</strong>
+                    </div>
+
+                    <div class="weather-metric-row">
+                        <span class="metric-label">
+                            <i data-lucide="wind" aria-hidden="true"></i>
+                            Wind Speed
+                        </span>
+                        <strong class="metric-value" id="weather-panel-wind">-- m/s</strong>
+                    </div>
+
+                    <div class="weather-metric-row">
+                        <span class="metric-label">
+                            <i data-lucide="thermometer" aria-hidden="true"></i>
+                            Today's High / Low
+                        </span>
+                        <strong class="metric-value" id="weather-panel-high-low">--°C / --°C</strong>
+                    </div>
+
+                    <div class="weather-metric-row">
+                        <span class="metric-label">
+                            <i data-lucide="sunrise" aria-hidden="true"></i>
+                            Sunrise
+                        </span>
+                        <strong class="metric-value" id="weather-panel-sunrise">--:--</strong>
+                    </div>
+
+                    <div class="weather-metric-row">
+                        <span class="metric-label">
+                            <i data-lucide="sunset" aria-hidden="true"></i>
+                            Sunset
+                        </span>
+                        <strong class="metric-value" id="weather-panel-sunset">--:--</strong>
+                    </div>
+
+                </div>
+            </section>
+
+            <section class="weather-panel-card metrics-card today-glance-card">
+                <h3 class="metrics-heading">Today at a Glance</h3>
+                <div class="weather-metrics-list today-glance-list">
+                    <div class="weather-metric-row">
+                        <span class="metric-label">Morning</span>
+                        <i id="weather-panel-morning-icon" data-lucide="circle-help" aria-hidden="true"></i>
+                        <strong class="metric-value" id="weather-panel-morning-temp">--°C</strong>
+                    </div>
+                    <div class="weather-metric-row">
+                        <span class="metric-label">Afternoon</span>
+                        <i id="weather-panel-afternoon-icon" data-lucide="circle-help" aria-hidden="true"></i>
+                        <strong class="metric-value" id="weather-panel-afternoon-temp">--°C</strong>
+                    </div>
+                    <div class="weather-metric-row">
+                        <span class="metric-label">Evening</span>
+                        <i id="weather-panel-evening-icon" data-lucide="circle-help" aria-hidden="true"></i>
+                        <strong class="metric-value" id="weather-panel-evening-temp">--°C</strong>
+                    </div>
+                    <div class="weather-metric-row">
+                        <span class="metric-label">Night</span>
+                        <i id="weather-panel-night-icon" data-lucide="circle-help" aria-hidden="true"></i>
+                        <strong class="metric-value" id="weather-panel-night-temp">--°C</strong>
+                    </div>
+                </div>
+            </section>
+
+            <section class="weather-panel-card metrics-card">
+                <h3 class="metrics-heading">Weather Tip</h3>
+                <div class="weather-panel-icon" aria-hidden="true">
+                    <i data-lucide="sparkles"></i>
+                </div>
+                <p id="weather-panel-tip">Weather tips will appear when weather information is available.</p>
+            </section>
+        </aside>
+
+    </div>
+</body>
+
+</html>

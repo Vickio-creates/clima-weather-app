@@ -145,7 +145,7 @@ function updateUserInterface(user) {
   // Prepare safe display values with fallback defaults.
   const displayName = user.name || "Clima User";
   const displayEmail = user.email || "";
-  const displayLocation = user.location || "Klaipėda, Lithuania";
+  const displayLocation = user.location || "No primary location set";
   const displayActivity = user.activity || "Walking";
   const displayTimezone = resolveUserTimeZone(user);
   const displayBio = user.bio || "No short bio added yet.";

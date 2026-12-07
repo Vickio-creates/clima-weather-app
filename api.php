@@ -3,6 +3,7 @@ header("Content-Type: application/json; charset=utf-8");
 
 require_once __DIR__ . '/backend/helpers/api_rate_limits.php';
 require_once __DIR__ . '/backend/helpers/weather_api_cache.php';
+require_once __DIR__ . '/backend/helpers/weather_forecast.php';
 
 /** Keep endpoint errors as data until any active cache lease has been released. */
 final class ApiEndpointException extends RuntimeException
@@ -181,6 +182,24 @@ function apiOptionalNumericIsValid(array $data, string $key): bool
         apiIsFiniteNumeric($data[$key]);
 }
 
+function apiOptionalNumericInRangeIsValid(
+    array $data,
+    string $key,
+    float $minimum,
+    float $maximum
+): bool {
+    if (!array_key_exists($key, $data) || $data[$key] === null) {
+        return true;
+    }
+
+    if (!apiIsFiniteNumeric($data[$key])) {
+        return false;
+    }
+
+    $value = (float) $data[$key];
+    return $value >= $minimum && $value <= $maximum;
+}
+
 function apiOptionalIntegerInRangeIsValid(array $data, string $key, int $minimum, int $maximum): bool
 {
     if (!array_key_exists($key, $data) || $data[$key] === null) {
@@ -325,6 +344,7 @@ function apiValidateAndNormalizeForecastItems($forecastItems): array
         $forecastWeatherEntry = is_array($forecastWeather) && isset($forecastWeather[0])
             ? $forecastWeather[0]
             : null;
+        $forecastRain = $forecastItem["rain"] ?? null;
 
         if (
             !is_string($forecastItem["dt_txt"] ?? null) ||
@@ -339,7 +359,11 @@ function apiValidateAndNormalizeForecastItems($forecastItems): array
             trim($forecastWeatherEntry["main"]) === "" ||
             !apiOptionalNumericIsValid($forecastMain, "temp_max") ||
             !apiOptionalNumericIsValid($forecastMain, "temp_min") ||
-            !apiOptionalStringIsValid($forecastWeatherEntry, "description")
+            !apiOptionalStringIsValid($forecastWeatherEntry, "description") ||
+            !apiOptionalNumericInRangeIsValid($forecastItem, "pop", 0, 1) ||
+            ($forecastRain !== null && !is_array($forecastRain)) ||
+            (is_array($forecastRain) &&
+                !apiOptionalNumericInRangeIsValid($forecastRain, "3h", 0, PHP_FLOAT_MAX))
         ) {
             throw new ApiEndpointException(502, "OpenWeather returned incomplete forecast data.");
         }
@@ -358,6 +382,20 @@ function apiValidateAndNormalizeForecastItems($forecastItems): array
             if (array_key_exists($temperatureKey, $forecastMain) && $forecastMain[$temperatureKey] !== null) {
                 $forecastItems[$forecastIndex]["main"][$temperatureKey] = $forecastMain[$temperatureKey] + 0;
             }
+        }
+
+        // OpenWeather probability is a fraction; validate it before caching.
+        if (array_key_exists("pop", $forecastItem) && $forecastItem["pop"] !== null) {
+            $forecastItems[$forecastIndex]["pop"] = (float) $forecastItem["pop"];
+        }
+
+        // Normalize provider rain volume without replacing an omitted value with zero.
+        if (
+            is_array($forecastRain) &&
+            array_key_exists("3h", $forecastRain) &&
+            $forecastRain["3h"] !== null
+        ) {
+            $forecastItems[$forecastIndex]["rain"]["3h"] = (float) $forecastRain["3h"];
         }
     }
 
@@ -575,10 +613,17 @@ $currentSystem = $currentData["sys"];
 $currentWind = $currentData["wind"] ?? [];
 $currentClouds = $currentData["clouds"] ?? [];
 $currentCity = $currentData["name"] ?? $city;
-$timezoneOffset = (int) apiOptionalNumericValue($currentData, "timezone", 0);
+$timezoneOffsetValue = apiOptionalNumericValue($currentData, "timezone", null);
+$timezoneOffset = $timezoneOffsetValue === null ? null : (int) $timezoneOffsetValue;
 
 $forecast = buildDailyForecast($forecastItems);
 $hourly = buildHourlyForecast($forecastItems);
+$dailyForecast = apiBuildLocalDailyForecast($forecastItems, $timezoneOffset);
+$todayGlance = $timezoneOffset === null
+    ? []
+    : buildTodayGlance($forecastItems, $timezoneOffset);
+
+// Both forecast probability fields use percentage values from 0 to 100; null means unreported.
 
 /*
 3. Final response sent to JavaScript
@@ -587,11 +632,11 @@ $responsePayload = [
     "city" => $currentCity,
     "country" => getCountryName($currentSystem["country"]),
     "temperature" => round((float) $currentMain["temp"]),
-    "highTemp" => round((float) apiOptionalNumericValue($currentMain, "temp_max", 0)),
-    "lowTemp" => round((float) apiOptionalNumericValue($currentMain, "temp_min", 0)),
-    "feelsLike" => round((float) apiOptionalNumericValue($currentMain, "feels_like", 0)),
+    "highTemp" => isset($currentMain["temp_max"]) ? round((float) $currentMain["temp_max"]) : null,
+    "lowTemp" => isset($currentMain["temp_min"]) ? round((float) $currentMain["temp_min"]) : null,
+    "feelsLike" => isset($currentMain["feels_like"]) ? round((float) $currentMain["feels_like"]) : null,
     "humidity" => apiOptionalNumericValue($currentMain, "humidity", null),
-    "windSpeed" => round((float) apiOptionalNumericValue($currentWind, "speed", 0), 1),
+    "windSpeed" => isset($currentWind["speed"]) ? round((float) $currentWind["speed"], 1) : null,
     "condition" => $currentWeatherEntry["main"],
     "description" => apiOptionalStringValue($currentWeatherEntry, "description", "Unknown"),
     "clouds" => apiOptionalNumericValue($currentClouds, "all", null),
@@ -599,9 +644,10 @@ $responsePayload = [
     "sunrise" => apiOptionalNumericValue($currentSystem, "sunrise", null),
     "sunset" => apiOptionalNumericValue($currentSystem, "sunset", null),
     "timezoneOffset" => $timezoneOffset,
-    "todayGlance" => buildTodayGlance($forecastItems, $timezoneOffset),
+    "todayGlance" => $todayGlance,
     "forecast" => $forecast,
-    "hourly" => $hourly
+    "hourly" => $hourly,
+    "dailyForecast" => $dailyForecast
 ];
 
 $encodedResponse = json_encode($responsePayload);
@@ -674,11 +720,42 @@ function buildHourlyForecast(array $items): array
             "time" => $item["dt_txt"] ?? "",
             "temp" => round($item["main"]["temp"] ?? 0),
             "condition" => $item["weather"][0]["main"] ?? "Unknown",
-            "description" => $item["weather"][0]["description"] ?? "Unknown"
+            "description" => $item["weather"][0]["description"] ?? "Unknown",
+            // Probability is exposed as a 0–100 percentage; missing remains null.
+            "precipitationProbability" => apiForecastProbabilityPercent($item)
         ];
     }
 
     return $hourly;
+}
+
+function apiForecastProbabilityPercent(array $item): ?int
+{
+    if (!array_key_exists("pop", $item) || $item["pop"] === null) {
+        return null;
+    }
+
+    return (int) round((float) $item["pop"] * 100);
+}
+
+function apiBuildLocalDailyForecast(array $items, ?int $timezoneOffset): array
+{
+    if ($timezoneOffset === null) {
+        return [];
+    }
+
+    $dailyForecast = climaAggregateDailyForecast($items, $timezoneOffset);
+
+    foreach ($dailyForecast as &$day) {
+        // The shared helper uses pop internally; the API documents percentages explicitly.
+        $day["precipitationProbability"] = array_key_exists("pop", $day)
+            ? $day["pop"]
+            : null;
+        unset($day["pop"]);
+    }
+    unset($day);
+
+    return $dailyForecast;
 }
 
 function getCountryName(string $code): string

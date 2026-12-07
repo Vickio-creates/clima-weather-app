@@ -1,0 +1,461 @@
+/**
+ * Clima Weather Assistant — Conversation Area Styles
+ * ====================================================
+ * Styles the central conversational interface:
+ * - Header with user avatar, name, status, and clear button
+ * - Welcome card and suggested question pills
+ * - Assistant message bubbles with cloud icon
+ * - User message bubbles with primary blue accents
+ * - Responsive message input and send button
+ * - Typing indicator animation
+ */
+
+/* -------------------------------------------------------------
+   1. CHAT HEADER
+   ------------------------------------------------------------- */
+.assistant-header-user {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+}
+
+.assistant-header-user .profile-avatar {
+    width: 44px;
+    height: 44px;
+    border-radius: 14px;
+    background: var(--clima-soft, #f3f7ff);
+    border: 1px solid var(--clima-border, rgba(16, 32, 58, 0.1));
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+    flex-shrink: 0;
+}
+
+.assistant-header-user .profile-avatar img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+.assistant-header-user .profile-avatar-fallback {
+    font-size: 18px;
+    font-weight: 800;
+    color: var(--clima-blue, #2d6cdf);
+}
+
+.assistant-header-text {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.assistant-user-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.assistant-user-name {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    color: var(--clima-navy, #0b1d34);
+    line-height: 1.2;
+}
+
+.assistant-status-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 9px;
+    border-radius: 999px;
+    background: #eefbf3;
+    color: #176b3a;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    border: 1px solid rgba(27, 135, 68, 0.15);
+}
+
+.status-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #1b8744;
+    box-shadow: 0 0 0 2px rgba(27, 135, 68, 0.25);
+    animation: statusPulse 2s infinite ease-in-out;
+}
+
+@keyframes statusPulse {
+    0%, 100% { transform: scale(1); opacity: 1; }
+    50% { transform: scale(1.15); opacity: 0.7; }
+}
+
+.assistant-subtitle {
+    margin: 0;
+    font-size: 13px;
+    color: var(--assistant-muted, #59677a);
+}
+
+.assistant-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+}
+
+.assistant-start-info {
+    font-size: 12px;
+    color: var(--assistant-muted, #59677a);
+    font-weight: 500;
+}
+
+.assistant-clear-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 14px;
+    border-radius: 12px;
+    border: 1px solid rgba(16, 32, 58, 0.12);
+    background: #ffffff;
+    color: var(--assistant-muted, #59677a);
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.2s ease;
+}
+
+.assistant-clear-btn svg {
+    width: 15px;
+    height: 15px;
+    transition: transform 0.2s ease;
+}
+
+.assistant-clear-btn:hover {
+    color: #b42318;
+    background: #fff5f5;
+    border-color: rgba(217, 56, 56, 0.25);
+}
+
+.assistant-clear-btn:hover svg {
+    transform: rotate(10deg);
+}
+
+/* -------------------------------------------------------------
+   2. WELCOME CARD & SUGGESTIONS
+   ------------------------------------------------------------- */
+.assistant-welcome-card {
+    background: linear-gradient(145deg, #f8faff 0%, #ffffff 100%);
+    border: 1px solid var(--clima-border, rgba(16, 32, 58, 0.1));
+    border-radius: 24px;
+    padding: 28px;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    box-shadow: 0 8px 24px rgba(16, 32, 58, 0.04);
+}
+
+.assistant-welcome-header {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+}
+
+.assistant-cloud-avatar {
+    width: 42px;
+    height: 42px;
+    border-radius: 13px;
+    background: var(--clima-blue, #2d6cdf);
+    color: #ffffff;
+    display: grid;
+    place-items: center;
+    box-shadow: 0 8px 20px rgba(45, 108, 223, 0.25);
+    flex-shrink: 0;
+}
+
+.assistant-cloud-avatar svg {
+    width: 20px;
+    height: 20px;
+}
+
+.assistant-welcome-header h2 {
+    margin: 0 0 4px;
+    font-size: 18px;
+    font-weight: 800;
+    color: var(--clima-navy, #0b1d34);
+    letter-spacing: -0.01em;
+}
+
+.assistant-welcome-badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 6px;
+    background: rgba(45, 108, 223, 0.08);
+    color: #1e56a7;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+}
+
+.assistant-welcome-body p {
+    margin: 0;
+    font-size: 14.5px;
+    line-height: 1.6;
+    color: var(--clima-ink, #10203a);
+}
+
+.assistant-suggestions {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding-top: 14px;
+    border-top: 1px solid rgba(16, 32, 58, 0.06);
+}
+
+.assistant-suggestions-title {
+    margin: 0;
+    font-size: 12px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--assistant-muted, #59677a);
+}
+
+.assistant-suggestion-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.assistant-suggestion-pill {
+    padding: 8px 15px;
+    border-radius: 999px;
+    background: #ffffff;
+    border: 1px solid rgba(45, 108, 223, 0.22);
+    color: var(--clima-blue, #2d6cdf);
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.2s ease;
+    text-align: left;
+}
+
+.assistant-suggestion-pill:hover {
+    background: var(--clima-blue, #2d6cdf);
+    color: #ffffff;
+    border-color: var(--clima-blue, #2d6cdf);
+    transform: translateY(-1px);
+    box-shadow: 0 4px 12px rgba(45, 108, 223, 0.2);
+}
+
+.assistant-suggestion-pill:active {
+    transform: translateY(0);
+}
+
+/* -------------------------------------------------------------
+   3. MESSAGE BUBBLES
+   ------------------------------------------------------------- */
+.assistant-messages-list {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    width: 100%;
+}
+
+.assistant-message {
+    display: flex;
+    gap: 12px;
+    max-width: 82%;
+    animation: messageFadeIn 0.25s ease-out;
+}
+
+@keyframes messageFadeIn {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: translateY(0); }
+}
+
+/* Assistant Messages (Left Aligned) */
+.assistant-message.role-assistant {
+    align-self: flex-start;
+}
+
+.assistant-message.role-assistant .message-content-wrapper {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+}
+
+.assistant-message.role-assistant .message-bubble {
+    background: #f8faff;
+    border: 1px solid rgba(16, 32, 58, 0.08);
+    border-radius: 4px 20px 20px 20px;
+    padding: 14px 18px;
+    color: var(--clima-ink, #10203a);
+    font-size: 14.5px;
+    line-height: 1.6;
+    box-shadow: 0 4px 16px rgba(16, 32, 58, 0.03);
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.assistant-message.role-assistant .message-bubble ul,
+.assistant-message.role-assistant .message-bubble ol {
+    margin: 8px 0;
+    padding-left: 20px;
+}
+
+.assistant-message.role-assistant .message-bubble li {
+    margin: 4px 0;
+}
+
+/* User Messages (Right Aligned) */
+.assistant-message.role-user {
+    align-self: flex-end;
+    flex-direction: column;
+    align-items: flex-end;
+    max-width: 75%;
+}
+
+.assistant-message.role-user .message-bubble {
+    background: var(--clima-blue, #2d6cdf);
+    color: #ffffff;
+    border-radius: 20px 20px 4px 20px;
+    padding: 13px 18px;
+    font-size: 14.5px;
+    line-height: 1.55;
+    box-shadow: 0 6px 18px rgba(45, 108, 223, 0.25);
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+/* Message Timestamps */
+.message-time {
+    font-size: 11px;
+    color: var(--assistant-muted, #59677a);
+    margin-top: 4px;
+    padding: 0 4px;
+    font-weight: 500;
+}
+
+/* -------------------------------------------------------------
+   4. TYPING INDICATOR
+   ------------------------------------------------------------- */
+.assistant-typing-indicator {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    align-self: flex-start;
+}
+
+.assistant-typing-indicator[hidden] {
+    display: none !important;
+}
+
+.typing-bubble {
+    background: #f8faff;
+    border: 1px solid rgba(16, 32, 58, 0.08);
+    border-radius: 18px;
+    padding: 12px 18px;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+}
+
+.typing-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--clima-blue, #2d6cdf);
+    opacity: 0.4;
+    animation: typingPulse 1.4s infinite ease-in-out both;
+}
+
+.typing-dot:nth-child(1) { animation-delay: -0.32s; }
+.typing-dot:nth-child(2) { animation-delay: -0.16s; }
+
+@keyframes typingPulse {
+    0%, 80%, 100% { transform: scale(0.8); opacity: 0.3; }
+    40% { transform: scale(1.3); opacity: 1; }
+}
+
+/* -------------------------------------------------------------
+   5. MESSAGE INPUT FORM & SEND BUTTON
+   ------------------------------------------------------------- */
+.assistant-input-form {
+    width: 100%;
+}
+
+.assistant-input-box {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    background: #f8faff;
+    border: 1.5px solid var(--clima-border, rgba(16, 32, 58, 0.12));
+    border-radius: 18px;
+    padding: 6px 8px 6px 18px;
+    transition: all 0.2s ease;
+}
+
+.assistant-input-box:focus-within {
+    border-color: var(--clima-blue, #2d6cdf);
+    background: #ffffff;
+    box-shadow: 0 0 0 3px rgba(45, 108, 223, 0.14);
+}
+
+.assistant-message-input {
+    flex: 1;
+    border: none;
+    background: transparent;
+    font-family: inherit;
+    font-size: 14.5px;
+    color: var(--clima-ink, #10203a);
+    outline: none;
+    padding: 8px 0;
+}
+
+.assistant-message-input::placeholder {
+    color: var(--assistant-muted, #59677a);
+    opacity: 1;
+}
+
+.assistant-send-btn {
+    width: 42px;
+    height: 42px;
+    border-radius: 13px;
+    border: none;
+    background: var(--clima-blue, #2d6cdf);
+    color: #ffffff;
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+    transition: all 0.2s ease;
+    flex-shrink: 0;
+}
+
+.assistant-send-btn svg {
+    width: 18px;
+    height: 18px;
+    transition: transform 0.2s ease;
+}
+
+.assistant-send-btn:hover:not(:disabled) {
+    background: #2059c0;
+    transform: scale(1.03);
+    box-shadow: 0 4px 14px rgba(45, 108, 223, 0.3);
+}
+
+.assistant-send-btn:hover:not(:disabled) svg {
+    transform: translateX(1px);
+}
+
+.assistant-send-btn:active:not(:disabled) {
+    transform: scale(0.97);
+}
+
+.assistant-send-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+    background: #8faed9;
+}

@@ -96,7 +96,6 @@ function initProfileEdit(user) {
   // Find personal information inputs.
   const nameInput = document.querySelector("#edit-name");
   const emailInput = document.querySelector("#edit-email");
-  const locationInput = document.querySelector("#edit-location");
   const locationCityInput = document.querySelector("#edit-location-city");
   const locationCountryInput = document.querySelector("#edit-location-country");
   const activityInput = document.querySelector("#edit-activity");
@@ -111,7 +110,7 @@ function initProfileEdit(user) {
   const photoAvatar = document.querySelector(".profile-avatar-editable");
 
   // Stop if the required personal information fields are missing.
-  const hasLocationField = locationInput || (locationCityInput && locationCountryInput);
+  const hasLocationField = locationCityInput && locationCountryInput;
 
   if (!nameInput || !emailInput || !hasLocationField || !activityInput) return;
 
@@ -127,15 +126,9 @@ function initProfileEdit(user) {
   // Fill the form fields with the current user data.
   nameInput.value = currentUser.name || "";
   emailInput.value = currentUser.email || "";
-  if (locationInput) {
-    locationInput.value = currentUser.location || "Klaipėda, Lithuania";
-  }
-  if (locationCityInput) {
-    locationCityInput.value = currentLocation.city;
-  }
-  if (locationCountryInput) {
-    setCountrySelectValue(locationCountryInput, currentLocation.country);
-  }
+  locationCityInput.value = currentLocation.city;
+  setCountrySelectValue(locationCountryInput, currentLocation.country);
+  setProfileEditLocationSummary(currentUser.location);
   activityInput.value = currentUser.activity || "Walking";
 
   // Fill the short bio field.
@@ -207,44 +200,61 @@ function initProfileEdit(user) {
   }
 
   // Save the edited personal information.
+  const saveButton = form.querySelector("button[type='submit']");
+  const saveButtonText = saveButton?.textContent.trim() || "Save Personal Info";
+  let isSaving = false;
+
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
+
+    if (isSaving) return;
+
+    const location = getProfileLocationValue(
+      locationCityInput,
+      locationCountryInput,
+      currentUser.location
+    );
+    if (location === null) {
+      showPageToast("Enter both a city and country to change your default location.");
+      if (!locationCityInput.value.trim()) locationCityInput.focus();
+      else locationCountryInput.focus();
+      return;
+    }
 
     // Collect the updated personal information.
     const updated = {
       ...currentUser,
       name: nameInput.value.trim(),
       email: emailInput.value.trim().toLowerCase(),
-      location: getProfileLocationValue(locationCityInput, locationCountryInput, locationInput),
+      location,
       activity: activityInput.value,
       bio: bioInput ? bioInput.value.trim() : "",
       personalTags: getSelectedPersonalTags(),
     };
 
+    isSaving = true;
+    if (saveButton) {
+      saveButton.disabled = true;
+      saveButton.textContent = "Saving...";
+    }
+
     try {
-      // Save the updated profile information to the backend.
-      const savedUser =
-        typeof saveClimaProfile === "function"
-          ? await saveClimaProfile(updated)
-          : updated;
+      // A missing request helper must not make an unsaved edit look successful.
+      if (typeof saveClimaProfile !== "function") {
+        throw new Error("Profile saving is unavailable. Please reload and try again.");
+      }
+      const savedUser = await saveClimaProfile(updated);
 
       // Store the saved user data locally.
       currentUser = savedUser;
 
       const savedLocation = parseProfileLocation(savedUser.location);
-
-      if (locationInput) {
-        locationInput.value = savedUser.location || "Klaipėda, Lithuania";
-      }
-      if (locationCityInput) {
-        locationCityInput.value = savedLocation.city;
-      }
-      if (locationCountryInput) {
-        setCountrySelectValue(locationCountryInput, savedLocation.country);
-      }
+      locationCityInput.value = savedLocation.city;
+      setCountrySelectValue(locationCountryInput, savedLocation.country);
 
       // Refresh all user interface data on the page.
       updateUserInterface(savedUser);
+      setProfileEditLocationSummary(savedUser.location);
 
       // Keep the saved tags selected after saving.
       setSelectedPersonalTags(savedUser.personalTags || []);
@@ -253,6 +263,12 @@ function initProfileEdit(user) {
       showPageToast("Personal information updated successfully.");
     } catch (error) {
       showPageToast(error.message || "Could not update personal information.");
+    } finally {
+      isSaving = false;
+      if (saveButton) {
+        saveButton.disabled = false;
+        saveButton.textContent = saveButtonText;
+      }
     }
   });
 
@@ -294,21 +310,26 @@ function populateCountrySelect(select) {
 
 
 function parseProfileLocation(location) {
-  const text = String(location || "Klaipėda, Lithuania").trim();
-  const parts = text
-    .split(",")
-    .map((part) => part.trim())
-    .filter(Boolean);
+  const text = typeof location === "string" ? location.trim() : "";
+  if (!text) return { city: "", country: "" };
+
+  const separator = text.indexOf(",");
+  if (separator < 0) return { city: text, country: "" };
 
   return {
-    city: parts[0] || "Klaipėda",
-    country: parts.slice(1).join(", ") || "Lithuania",
+    city: text.slice(0, separator).trim(),
+    country: text.slice(separator + 1).trim(),
   };
 }
 
 
 function setCountrySelectValue(select, country) {
-  const selectedCountry = String(country || "Lithuania").trim();
+  const selectedCountry = typeof country === "string" ? country.trim() : "";
+  if (!selectedCountry) {
+    select.value = "";
+    return;
+  }
+
   const existingOption = Array.from(select.options).find(
     (option) => option.value.toLowerCase() === selectedCountry.toLowerCase()
   );
@@ -327,15 +348,27 @@ function setCountrySelectValue(select, country) {
 }
 
 
-function getProfileLocationValue(cityInput, countrySelect, fallbackInput) {
-  if (fallbackInput) {
-    return fallbackInput.value.trim() || "Klaipėda, Lithuania";
-  }
+function getProfileLocationValue(cityInput, countrySelect, savedLocation) {
+  const city = cityInput.value.trim();
+  const country = countrySelect.value.trim();
+  const original = typeof savedLocation === "string" ? savedLocation.trim() : "";
+  const originalParts = parseProfileLocation(original);
 
-  const city = cityInput?.value.trim() || "Klaipėda";
-  const country = countrySelect?.value.trim() || "Lithuania";
+  // Preserve the exact saved value, including an intentionally blank location, when unchanged.
+  if (city === originalParts.city && country === originalParts.country) return original;
+  if (!city || !country) return null;
 
   return `${city}, ${country}`;
+}
+
+
+function setProfileEditLocationSummary(location) {
+  const display = typeof location === "string" && location.trim()
+    ? location.trim()
+    : "No primary location set";
+  document.querySelectorAll("[data-user-location]").forEach((element) => {
+    element.textContent = display;
+  });
 }
 
 

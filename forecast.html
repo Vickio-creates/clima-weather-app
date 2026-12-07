@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Clima — Forecast</title>
+
+    <link rel="stylesheet" href="style/app-pages.css" />
+    <link rel="stylesheet" href="style/profile/profile-base.css" />
+    <link rel="stylesheet" href="style/profile/profile-sidebar.css" />
+    <link rel="stylesheet" href="style/profile/profile-responsive.css" />
+    <link rel="stylesheet" href="style/forecast/forecast.css" />
+
+    <script src="https://unpkg.com/lucide@latest" defer></script>
+    <script src="scripts/auth.js" defer></script>
+    <script src="scripts/location-context.js" defer></script>
+    <script src="scripts/forecast.js" defer></script>
+
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@100..900&amp;display=swap" rel="stylesheet" />
+</head>
+<body class="clima-app-page">
+    <div class="app-shell forecast-shell">
+        <aside class="app-sidebar" aria-label="Main sidebar navigation">
+            <a href="app.html" class="sidebar-brand" aria-label="Clima Home">
+                <span class="brand-mark"><i data-lucide="cloud"></i></span>
+                <span>Clima</span>
+            </a>
+
+            <nav class="sidebar-nav" aria-label="Main navigation">
+                <a href="app.html" class="sidebar-link">
+                    <i data-lucide="home"></i><span>Home</span>
+                </a>
+                <a href="forecast.html" class="sidebar-link active" aria-current="page">
+                    <i data-lucide="cloud-sun"></i><span>Forecast</span>
+                </a>
+                <a href="assistant-chat.html" class="sidebar-link">
+                    <i data-lucide="message-circle"></i><span>Weather Assistant</span>
+                </a>
+                <a href="recommendations.html" class="sidebar-link">
+                    <i data-lucide="sparkles"></i><span>Recommendations</span>
+                </a>
+                <a href="alerts.html" class="sidebar-link">
+                    <i data-lucide="bell"></i><span>Alerts</span>
+                </a>
+
+                <div class="sidebar-divider" aria-hidden="true"></div>
+
+                <a href="profile.html" class="sidebar-link">
+                    <i data-lucide="user"></i><span>Profile</span>
+                </a>
+                <a href="settings.html" class="sidebar-link">
+                    <i data-lucide="settings"></i><span>Settings</span>
+                </a>
+            </nav>
+
+            <button type="button" class="sidebar-logout" data-logout aria-label="Log out of Clima">
+                <i data-lucide="log-out"></i><span>Log out</span>
+            </button>
+        </aside>
+
+        <main class="app-main forecast-main">
+            <div class="forecast-content">
+                <header class="forecast-page-header">
+                    <div>
+                        <p class="forecast-eyebrow">WEATHER OVERVIEW</p>
+                        <h1>Forecast</h1>
+                        <p class="forecast-intro">Explore current conditions and the forecast available for your selected location.</p>
+                    </div>
+                    <div class="forecast-location-chip" aria-label="Selected location">
+                        <i data-lucide="map-pin" aria-hidden="true"></i>
+                        <span>
+                            <strong id="forecast-location">Loading location…</strong>
+                            <small id="forecast-country"></small>
+                        </span>
+                    </div>
+                </header>
+
+                <p id="forecast-status" class="forecast-status" role="status" aria-live="polite">Loading weather information…</p>
+
+                <section class="forecast-section" aria-labelledby="current-weather-heading">
+                    <div class="forecast-section-heading">
+                        <div>
+                            <h2 id="current-weather-heading">Current Weather</h2>
+                            <p>Conditions returned for the selected location.</p>
+                        </div>
+                    </div>
+                    <div class="forecast-card current-weather-card">
+                        <div class="current-weather-summary">
+                            <span class="current-weather-icon" id="current-weather-icon" aria-hidden="true"><i data-lucide="cloud-sun"></i></span>
+                            <div>
+                                <p class="current-temperature" id="current-temperature">--°C</p>
+                                <p class="current-condition" id="current-condition">Loading weather…</p>
+                            </div>
+                        </div>
+                        <dl class="current-weather-details">
+                            <div><dt>Feels like</dt><dd id="current-feels-like">--°C</dd></div>
+                            <div><dt>Humidity</dt><dd id="current-humidity">--</dd></div>
+                            <div><dt>Wind speed</dt><dd id="current-wind-speed">--</dd></div>
+                        </dl>
+                    </div>
+                </section>
+
+                <section class="forecast-section insight-section" aria-labelledby="forecast-insight-heading">
+                    <div class="forecast-card forecast-insight-card">
+                        <span class="forecast-insight-icon" aria-hidden="true"><i data-lucide="sparkles"></i></span>
+                        <div>
+                            <h2 id="forecast-insight-heading">Clima Weather Insight</h2>
+                            <p id="forecast-insight" role="status" aria-live="polite">A practical weather insight will appear when complete weather data is available.</p>
+                        </div>
+                    </div>
+                </section>
+
+                <div class="forecast-two-column">
+                    <div class="forecast-left-column">
+                        <section class="forecast-section" aria-labelledby="today-forecast-heading">
+                            <div class="forecast-section-heading">
+                                <div>
+                                    <h2 id="today-forecast-heading">Today’s Forecast</h2>
+                                    <p>Available periods from the location’s local-date view.</p>
+                                </div>
+                            </div>
+                            <div class="forecast-card">
+                                <p class="forecast-data-note">These are selected three-hour forecast intervals; a period may be unavailable.</p>
+                                <div id="today-periods" class="today-period-list">
+                                    <p class="forecast-empty">Today’s forecast is loading…</p>
+                                </div>
+                            </div>
+                        </section>
+
+                        <section class="forecast-section" aria-labelledby="rain-outlook-heading">
+                            <div class="forecast-section-heading">
+                                <div>
+                                    <h2 id="rain-outlook-heading">Rain Outlook</h2>
+                                    <p>Chance of precipitation over the next forecast intervals.</p>
+                                </div>
+                            </div>
+                            <div class="forecast-card rain-outlook-card">
+                                <p class="rain-outlook-scale-note">Bar height uses a shared 0–100% scale.</p>
+                                <div id="rain-outlook-chart" class="rain-outlook-chart">
+                                    <p class="forecast-empty">Rain outlook is loading…</p>
+                                </div>
+                            </div>
+                        </section>
+                    </div>
+
+                    <section class="forecast-section" aria-labelledby="upcoming-days-heading">
+                        <div class="forecast-section-heading">
+                            <div>
+                                <h2 id="upcoming-days-heading">Upcoming Days</h2>
+                                <p>Daily summaries returned by the weather API.</p>
+                            </div>
+                        </div>
+                        <div class="forecast-card">
+                            <p class="forecast-data-note">Daily summaries are grouped by the selected location’s local calendar date.</p>
+                            <div id="upcoming-days" class="upcoming-days-list">
+                                <p class="forecast-empty">Daily forecast is loading…</p>
+                            </div>
+                        </div>
+                    </section>
+                </div>
+
+                <section class="forecast-section" aria-labelledby="next-hours-heading">
+                    <div class="forecast-section-heading">
+                        <div>
+                            <h2 id="next-hours-heading">Next 18 Hours</h2>
+                            <p>Three-hour forecast intervals, shown in the selected location’s time.</p>
+                        </div>
+                    </div>
+                    <div class="forecast-card next-hours-card">
+                        <div id="next-hours" class="next-hours-list">
+                            <p class="forecast-empty">Forecast intervals are loading…</p>
+                        </div>
+                    </div>
+                </section>
+            </div>
+        </main>
+    </div>
+</body>
+</html>

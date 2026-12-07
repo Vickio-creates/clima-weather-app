@@ -1,0 +1,122 @@
+/**
+ * Clima Weather Assistant — Desktop & Base Layout
+ * ==================================================
+ * Implements a balanced 3-column desktop shell:
+ * - Column 1: Left navigation sidebar (280px)
+ * - Column 2: Central conversation area (minmax(0, 1fr))
+ * - Column 3: Right weather panel (340px)
+ *
+ * Scoped strictly to .assistant-shell to preserve other page layouts.
+ */
+
+/* The assistant page uses a different body class from the shared reset. */
+body.clima-app-page {
+    margin: 0;
+    overflow: hidden;
+}
+
+/* 1. Main Shell Container */
+.app-shell.assistant-shell {
+    height: 100vh;
+    display: grid;
+    grid-template-columns: 280px minmax(0, 1fr) 340px;
+    background: var(--clima-soft, #f3f7ff);
+    color: var(--clima-ink, #10203a);
+    /* Keep assistant labels readable without changing shared page colors. */
+    --assistant-muted: #59677a;
+    overflow: hidden;
+}
+
+/* 2. Sidebar Integration */
+.assistant-shell .app-sidebar {
+    height: 100vh;
+    overflow-y: auto;
+    position: relative;
+    z-index: 10;
+}
+
+/* 3. Central Chat Column */
+.assistant-chat-main {
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    background: #ffffff;
+    border-right: 1px solid var(--clima-border, rgba(16, 32, 58, 0.08));
+    overflow: hidden;
+    position: relative;
+    min-width: 0;
+}
+
+/* 4. Chat Header */
+.assistant-chat-header {
+    flex: 0 0 auto;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 20px 32px;
+    border-bottom: 1px solid var(--clima-border, rgba(16, 32, 58, 0.08));
+    background: #ffffff;
+    z-index: 5;
+}
+
+/* 5. Scrollable Messages Viewport */
+.assistant-messages-container {
+    flex: 1 1 auto;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 28px 32px;
+    display: flex;
+    flex-direction: column;
+    gap: 22px;
+    scroll-behavior: smooth;
+    min-height: 0;
+}
+
+/* 6. Input Bar Footer */
+.assistant-input-footer {
+    flex: 0 0 auto;
+    padding: 18px 32px 22px;
+    background: #ffffff;
+    border-top: 1px solid var(--clima-border, rgba(16, 32, 58, 0.08));
+    z-index: 5;
+}
+
+/* 7. Right Weather Aside Panel */
+.assistant-weather-panel {
+    height: 100vh;
+    overflow-y: auto;
+    overflow-x: hidden;
+    background: var(--clima-soft, #f8faff);
+    padding: 24px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    box-sizing: border-box;
+    border-left: 1px solid var(--clima-border, rgba(16, 32, 58, 0.08));
+}
+
+/* Clean Custom Scrollbars for Assistant Viewports */
+.assistant-messages-container::-webkit-scrollbar,
+.assistant-weather-panel::-webkit-scrollbar,
+.assistant-shell .app-sidebar::-webkit-scrollbar {
+    width: 6px;
+}
+
+.assistant-messages-container::-webkit-scrollbar-track,
+.assistant-weather-panel::-webkit-scrollbar-track,
+.assistant-shell .app-sidebar::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+.assistant-messages-container::-webkit-scrollbar-thumb,
+.assistant-weather-panel::-webkit-scrollbar-thumb,
+.assistant-shell .app-sidebar::-webkit-scrollbar-thumb {
+    background: rgba(16, 32, 58, 0.12);
+    border-radius: 999px;
+}
+
+.assistant-messages-container::-webkit-scrollbar-thumb:hover,
+.assistant-weather-panel::-webkit-scrollbar-thumb:hover,
+.assistant-shell .app-sidebar::-webkit-scrollbar-thumb:hover {
+    background: rgba(16, 32, 58, 0.22);
+}

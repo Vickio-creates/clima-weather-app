@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Clima — Alerts</title>
+
+    <link rel="stylesheet" href="style/app-pages.css" />
+    <link rel="stylesheet" href="style/profile/profile-base.css" />
+    <link rel="stylesheet" href="style/profile/profile-sidebar.css" />
+    <link rel="stylesheet" href="style/profile/profile-responsive.css" />
+    <link rel="stylesheet" href="style/alerts/alerts.css" />
+
+    <script src="https://unpkg.com/lucide@latest" defer></script>
+    <script src="scripts/auth.js" defer></script>
+    <script src="scripts/alerts.js" defer></script>
+
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@100..900&amp;display=swap" rel="stylesheet" />
+</head>
+<body class="clima-app-page">
+    <div class="app-shell alerts-shell">
+        <aside class="app-sidebar" aria-label="Main sidebar navigation">
+            <a href="app.html" class="sidebar-brand" aria-label="Clima Home">
+                <span class="brand-mark"><i data-lucide="cloud"></i></span>
+                <span>Clima</span>
+            </a>
+
+            <nav class="sidebar-nav" aria-label="Main navigation">
+                <a href="app.html" class="sidebar-link">
+                    <i data-lucide="home"></i><span>Home</span>
+                </a>
+                <a href="forecast.html" class="sidebar-link">
+                    <i data-lucide="cloud-sun"></i><span>Forecast</span>
+                </a>
+                <a href="assistant-chat.html" class="sidebar-link">
+                    <i data-lucide="message-circle"></i><span>Weather Assistant</span>
+                </a>
+                <a href="recommendations.html" class="sidebar-link">
+                    <i data-lucide="sparkles"></i><span>Recommendations</span>
+                </a>
+                <a href="alerts.html" class="sidebar-link active" aria-current="page">
+                    <i data-lucide="bell-ring"></i><span>Alerts</span>
+                </a>
+
+                <div class="sidebar-divider" aria-hidden="true"></div>
+
+                <a href="profile.html" class="sidebar-link">
+                    <i data-lucide="user"></i><span>Profile</span>
+                </a>
+                <a href="settings.html" class="sidebar-link">
+                    <i data-lucide="settings"></i><span>Settings</span>
+                </a>
+            </nav>
+
+            <button type="button" class="sidebar-logout" data-logout aria-label="Log out of Clima">
+                <i data-lucide="log-out"></i><span>Log out</span>
+            </button>
+        </aside>
+
+        <main class="app-main alerts-main">
+            <div class="alerts-content">
+                <header class="alerts-header">
+                    <div class="alerts-heading-copy">
+                        <p class="alerts-eyebrow">WEATHER AWARENESS</p>
+                        <h1>Alerts</h1>
+                        <p>Stay informed about weather conditions that may affect your day.</p>
+                    </div>
+                    <div class="alerts-location" aria-label="Selected location">
+                        <i data-lucide="map-pin" aria-hidden="true"></i>
+                        <span>
+                            <strong id="alerts-location-name">Loading location…</strong>
+                            <small id="alerts-location-country"></small>
+                        </span>
+                    </div>
+                </header>
+
+                <section class="alerts-overview" aria-labelledby="alerts-overview-heading">
+                    <div class="alerts-overview-icon" aria-hidden="true"><i data-lucide="shield-check"></i></div>
+                    <div class="alerts-overview-copy">
+                        <p class="alerts-eyebrow">CURRENT CHECK</p>
+                        <h2 id="alerts-overview-heading">Checking weather alerts…</h2>
+                        <p id="alerts-overview-message" role="status" aria-live="polite">Loading the selected location’s current weather.</p>
+                        <ul id="alerts-checked-categories" class="alerts-checked-list" aria-label="Supported alert categories checked" hidden></ul>
+                    </div>
+                    <button type="button" id="alerts-refresh" class="alerts-refresh-button" disabled>
+                        <i data-lucide="refresh-cw" aria-hidden="true"></i>
+                        <span>Check again</span>
+                    </button>
+                </section>
+                <p class="alerts-source-note">These are Clima-generated advisories based on current weather measurements. They are not official weather warnings.</p>
+
+                <div class="alerts-main-grid">
+                    <div class="alerts-primary-column">
+                        <section class="alerts-section" aria-labelledby="current-advisories-heading">
+                            <div class="alerts-section-heading">
+                                <div>
+                                    <h2 id="current-advisories-heading">Current Advisories</h2>
+                                    <p>Advisories that apply to the latest available observations.</p>
+                                </div>
+                            </div>
+                            <div id="alerts-list" class="alerts-list" aria-live="polite" aria-busy="true">
+                                <article class="alerts-empty-card">
+                                    <span class="alerts-empty-icon" aria-hidden="true"><i data-lucide="cloud-sun"></i></span>
+                                    <div class="alerts-empty-copy">
+                                        <h3>Checking current conditions</h3>
+                                        <p>Current advisories will appear after the weather check finishes.</p>
+                                    </div>
+                                </article>
+                            </div>
+                        </section>
+
+                        <section class="alerts-section" aria-labelledby="upcoming-advisories-heading">
+                            <div class="alerts-card upcoming-advisories-card">
+                                <span class="alerts-card-icon" aria-hidden="true"><i data-lucide="calendar-clock"></i></span>
+                                <div>
+                                    <h2 id="upcoming-advisories-heading">Upcoming Advisories</h2>
+                                    <p>Forecast-based advisories are not available yet. This page only evaluates current observations.</p>
+                                </div>
+                            </div>
+                        </section>
+                    </div>
+
+                    <aside class="alerts-side-column" aria-label="Alert settings and safety information">
+                        <section class="alerts-card preferences-card" aria-labelledby="notification-preferences-heading">
+                            <span class="alerts-card-icon" aria-hidden="true"><i data-lucide="sliders-horizontal"></i></span>
+                            <h2 id="notification-preferences-heading">Notification Preferences</h2>
+                            <p>Manage weather alert types and notification settings in your profile.</p>
+                            <a href="profile.html" class="alerts-profile-link">
+                                <span>Open Profile</span><i data-lucide="arrow-up-right" aria-hidden="true"></i>
+                            </a>
+                        </section>
+
+                        <section class="alerts-card safety-card" aria-labelledby="safety-guidance-heading">
+                            <span class="alerts-card-icon safety-card-icon" aria-hidden="true"><i data-lucide="info"></i></span>
+                            <h2 id="safety-guidance-heading">Safety Guidance</h2>
+                            <p class="safety-guidance-label">General reminder</p>
+                            <p>Weather can change. For urgent situations, follow current guidance from local emergency services.</p>
+                        </section>
+                    </aside>
+                </div>
+            </div>
+        </main>
+    </div>
+</body>
+</html>

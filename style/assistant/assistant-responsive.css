@@ -1,0 +1,256 @@
+/**
+ * Clima Weather Assistant — Responsive Breakpoints & Mobile Styles
+ * =================================================================
+ * Responsive adaptations aligned with Clima's project breakpoints:
+ * - <= 1180px: Compact desktop adjustments
+ * - <= 980px: Two-column layout with the weather panel below the chat
+ * - <= 900px: Single-column shell matching profile-responsive.css
+ * - <= 640px: Mobile touch optimizations and input ergonomics
+ */
+
+/* -------------------------------------------------------------
+   1. COMPACT DESKTOP (<= 1180px)
+   ------------------------------------------------------------- */
+@media (max-width: 1180px) {
+    .app-shell.assistant-shell {
+        grid-template-columns: 240px minmax(0, 1fr) 300px;
+    }
+
+    .assistant-chat-header {
+        padding: 16px 24px;
+    }
+
+    .assistant-messages-container {
+        padding: 22px 24px;
+    }
+
+    .assistant-input-footer {
+        padding: 14px 24px 18px;
+    }
+
+    .assistant-weather-panel {
+        padding: 20px 16px;
+        gap: 14px;
+    }
+
+    .weather-panel-card {
+        padding: 16px;
+    }
+
+    .weather-panel-temp {
+        font-size: 32px;
+    }
+}
+
+/* -------------------------------------------------------------
+   2. TABLET ADAPTATION (<= 980px)
+   The panel moves below the conversation so the chat keeps its width.
+   ------------------------------------------------------------- */
+@media (max-width: 980px) {
+    body.clima-app-page {
+        height: auto;
+        min-height: 100vh;
+        overflow-x: hidden;
+        overflow-y: auto;
+    }
+
+    .app-shell.assistant-shell {
+        height: auto;
+        min-height: 100vh;
+        grid-template-columns: 240px minmax(0, 1fr);
+        overflow: visible;
+    }
+
+    .assistant-weather-panel {
+        display: flex;
+        grid-column: 2;
+        height: auto;
+        overflow: visible;
+        border-left: 0;
+        border-top: 1px solid var(--clima-border, rgba(16, 32, 58, 0.08));
+    }
+}
+
+/* -------------------------------------------------------------
+   3. COLLAPSED SINGLE COLUMN (<= 900px)
+   Matches Clima's profile-responsive.css convention
+   ------------------------------------------------------------- */
+@media (max-width: 900px) {
+    body.clima-app-page {
+        height: auto;
+        min-height: 100vh;
+        overflow-x: hidden;
+        overflow-y: auto;
+    }
+
+    .app-shell.assistant-shell {
+        height: auto;
+        min-height: 100vh;
+        grid-template-columns: 1fr;
+        overflow: visible;
+    }
+
+    .assistant-shell .app-sidebar {
+        height: auto;
+        border-right: 0;
+        border-bottom: 1px solid rgba(16, 32, 58, 0.08);
+        padding: 24px 18px 20px;
+    }
+
+    .assistant-chat-main {
+        height: auto;
+        min-height: 640px;
+        border-right: 0;
+    }
+
+    .assistant-messages-container {
+        max-height: 60vh;
+        min-height: 380px;
+    }
+
+    /* Weather panel reappears in single-column scroll sequence */
+    .assistant-weather-panel {
+        display: flex;
+        grid-column: 1 / -1;
+        height: auto;
+        border-left: 0;
+        border-top: 1px solid var(--clima-border, rgba(16, 32, 58, 0.08));
+        padding: 28px 24px 40px;
+        overflow: visible;
+    }
+}
+
+/* -------------------------------------------------------------
+   4. MOBILE DEVICES (<= 640px)
+   ------------------------------------------------------------- */
+@media (max-width: 640px) {
+    .assistant-chat-header {
+        padding: 14px 16px;
+        flex-wrap: wrap;
+        gap: 12px;
+    }
+
+    .assistant-user-name {
+        font-size: 16px;
+    }
+
+    .assistant-subtitle {
+        font-size: 12px;
+    }
+
+    .assistant-clear-btn span {
+        display: none; /* Show only icon on small mobile screens */
+    }
+
+    .assistant-clear-btn {
+        padding: 8px 10px;
+    }
+
+    .assistant-messages-container {
+        padding: 18px 14px;
+        gap: 16px;
+        max-height: 55vh;
+        min-height: 320px;
+    }
+
+    .assistant-welcome-card {
+        padding: 20px 16px;
+        border-radius: 18px;
+        gap: 16px;
+    }
+
+    .assistant-welcome-header h2 {
+        font-size: 16px;
+    }
+
+    .assistant-welcome-body p {
+        font-size: 13.5px;
+    }
+
+    .assistant-suggestion-pills {
+        flex-direction: column;
+        gap: 6px;
+    }
+
+    .assistant-suggestion-pill {
+        width: 100%;
+        padding: 9px 14px;
+        font-size: 12.5px;
+    }
+
+    .assistant-message {
+        max-width: 90%;
+    }
+
+    .assistant-message.role-user {
+        max-width: 88%;
+    }
+
+    .assistant-message.role-assistant .message-bubble,
+    .assistant-message.role-user .message-bubble {
+        padding: 12px 15px;
+        font-size: 13.5px;
+    }
+
+    .assistant-input-footer {
+        padding: 12px 14px 18px;
+    }
+
+    .assistant-input-box {
+        padding: 4px 6px 4px 14px;
+        border-radius: 15px;
+        gap: 8px;
+    }
+
+    .assistant-message-input {
+        font-size: 14px;
+        min-height: 44px;
+    }
+
+    .assistant-send-btn {
+        width: 44px;
+        height: 44px;
+        min-width: 44px;
+        min-height: 44px;
+        border-radius: 11px;
+    }
+
+    .assistant-suggestion-pill {
+        min-height: 44px;
+    }
+
+    .assistant-weather-panel {
+        padding: 20px 14px 32px;
+    }
+
+    .primary-weather-row {
+        gap: 12px;
+    }
+
+    .weather-condition-icon {
+        width: 50px;
+        height: 50px;
+    }
+
+    .weather-condition-icon svg {
+        width: 24px;
+        height: 24px;
+    }
+
+    .weather-panel-temp {
+        font-size: 32px;
+    }
+}
+
+/* Motion is decorative, so users who request reduced motion see a static view. */
+@media (prefers-reduced-motion: reduce) {
+    .status-dot,
+    .typing-dot,
+    .assistant-message {
+        animation: none;
+    }
+
+    .assistant-messages-container {
+        scroll-behavior: auto;
+    }
+}

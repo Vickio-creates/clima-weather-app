@@ -29,10 +29,27 @@
     gap: 6px;
 }
 
-.see-all a {
+.see-all #see-all-searches {
+    padding: 0;
     color: #ffff;
+    background: transparent;
+    border: 0;
+    font: inherit;
     text-decoration: none;
     font-size: 14px;
+    cursor: pointer;
+}
+
+.see-all #see-all-searches:hover {
+    color: #dbeafe;
+}
+
+.see-all #see-all-searches:focus-visible,
+.location-item:focus-visible,
+.history-item:focus-visible,
+#close-search-history:focus-visible {
+    outline: 3px solid #93c5fd;
+    outline-offset: 3px;
 }
 
 .see-all svg {
@@ -66,6 +83,17 @@
     background: rgba(255, 255, 255, 0.06);
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 12px;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 140ms ease, border-color 140ms ease, transform 140ms ease;
+}
+
+.location-item:hover {
+    background: rgba(255, 255, 255, 0.14);
+    border-color: rgba(255, 255, 255, 0.24);
+    transform: translateY(-1px);
 }
 
 /*Location icon container*/
@@ -114,6 +142,129 @@
     gap: 8px;
 }
 
+.history-modal {
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    background: rgba(8, 18, 38, 0.68);
+    -webkit-backdrop-filter: blur(6px);
+    backdrop-filter: blur(6px);
+}
+
+.history-modal[hidden] {
+    display: none;
+}
+
+.history-modal-card {
+    width: min(100%, 520px);
+    max-height: min(680px, calc(100vh - 48px));
+    display: flex;
+    flex-direction: column;
+    padding: 22px;
+    overflow: hidden;
+    color: #1d2b42;
+    background: rgba(255, 255, 255, 0.97);
+    border: 1px solid rgba(255, 255, 255, 0.72);
+    border-radius: 22px;
+    box-shadow: 0 24px 70px rgba(4, 17, 40, 0.34);
+}
+
+.history-modal-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    margin-bottom: 16px;
+}
+
+.history-modal-header h3 {
+    margin: 0;
+    color: #1d2b42;
+    font-size: 19px;
+    font-weight: 750;
+}
+
+#close-search-history {
+    width: 38px;
+    height: 38px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    color: #34445d;
+    background: #f0f5fc;
+    border: 1px solid #dce6f2;
+    border-radius: 11px;
+    cursor: pointer;
+}
+
+#close-search-history:hover {
+    color: #1458c7;
+    background: #e7f0ff;
+}
+
+#search-history-list {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    min-height: 0;
+    max-height: min(540px, calc(100vh - 150px));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 2px 3px 4px 2px;
+}
+
+.history-item {
+    width: 100%;
+    min-height: 68px;
+    display: flex;
+    align-items: center;
+    padding: 12px 14px;
+    color: #26364f;
+    background: #f7faff;
+    border: 1px solid #e1e9f4;
+    border-radius: 13px;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.history-item:hover {
+    background: #edf4ff;
+    border-color: #b7d0f7;
+}
+
+.history-item .location-icon {
+    color: #2563c9;
+    background: #eaf2ff;
+    border-color: #d6e5fc;
+    box-shadow: none;
+}
+
+.history-item .location-city {
+    color: #20314b;
+    overflow-wrap: anywhere;
+}
+
+.history-item .location-country {
+    color: #66758b;
+}
+
+.history-empty {
+    margin: 0;
+    padding: 28px 16px;
+    color: #607087;
+    background: #f7faff;
+    border: 1px dashed #cbd8e8;
+    border-radius: 13px;
+    text-align: center;
+}
+
 @media (max-width: 768px) {
     .card-recent {
         width: 100%;
@@ -136,7 +287,7 @@
     }
 
     .card-header span,
-    .see-all a {
+    .see-all #see-all-searches {
         font-size: 12px;
     }
 
@@ -155,5 +306,23 @@
 
     .location-temp {
         font-size: 16px;
+    }
+}
+
+@media (max-width: 520px) {
+    .history-modal {
+        align-items: flex-end;
+        padding: 12px;
+    }
+
+    .history-modal-card {
+        width: 100%;
+        max-height: calc(100vh - 24px);
+        padding: 18px 15px 14px;
+        border-radius: 20px;
+    }
+
+    #search-history-list {
+        max-height: calc(100vh - 112px);
     }
 }

@@ -111,9 +111,12 @@ function fetchUserPayload(PDO $pdo, int $userId): ?array
         'name' => $row['full_name'],
         'email' => $row['email'],
 
-        // Profile information.
-        // Default values are used when the database fields are empty.
-        'location' => $row['default_location'] ?: 'Klaipėda, Lithuania',
+        // Preserve an empty saved location so the dashboard can show its no-location state.
+        'location' => is_string($row['default_location'] ?? null)
+            ? trim($row['default_location'])
+            : '',
+
+        // Other profile fields retain their existing display defaults.
         'activity' => $row['main_activity'] ?: 'Walking',
         'bio' => $row['bio'] ?? '',
         'personalTags' => decodePreferenceList($row['personal_tags'] ?? null),

@@ -1,141 +1,275 @@
+let isRecommendationsLoading = false;
+let recommendationsRequestId = 0;
+let recommendationsController = null;
+let recommendationsWeatherKey = null;
+
 // Run this code after the recommendations page has fully loaded.
-document.addEventListener("DOMContentLoaded", () => {
+document.addEventListener("DOMContentLoaded", async () => {
   // Find the Refresh recommendations button.
   const loadButton = document.querySelector("#load-recommendations-btn");
 
-  // Stop if this page does not have the recommendations button.
-  if (!loadButton) return;
+  // Attach click listener if button exists
+  if (loadButton) {
+    loadButton.addEventListener("click", async () => {
+      await loadRecommendationsFromPython();
+    });
+  }
 
-  // Load recommendations when the button is clicked.
-  loadButton.addEventListener("click", async () => {
-    await loadRecommendationsFromPython();
+  window.addEventListener("clima:active-location-changed", handleRecommendationLocationChange);
+  window.addEventListener("storage", (event) => {
+    if (event.key === "climaActiveLocation" || event.key === "climaUser") {
+      handleRecommendationLocationChange();
+    }
   });
 
   // Render Lucide icons.
   if (window.lucide) lucide.createIcons();
+
+  // Automatically load recommendations when the page opens.
+  // The isRecommendationsLoading guard prevents duplicate initialization.
+  await loadRecommendationsFromPython();
 });
 
+function resolveRecommendationLocation(user) {
+  return window.ClimaLocation.resolve(user);
+}
 
-// Main function: get weather, send it to Python through PHP, and display the result.
-async function loadRecommendationsFromPython() {
+function handleRecommendationLocationChange() {
+  recommendationsRequestId += 1;
+  if (recommendationsController) recommendationsController.abort();
+  recommendationsController = null;
+  isRecommendationsLoading = false;
   const loadButton = document.querySelector("#load-recommendations-btn");
+  if (loadButton) loadButton.disabled = false;
+  clearRecommendationCards();
+  clearRecommendationWeatherCard("--");
+  recommendationsWeatherKey = null;
+  void loadRecommendationsFromPython();
+}
+
+function restartIfLocationChanged(requestId, requestKey, fallbackUser) {
+  if (requestId !== recommendationsRequestId) return false;
+  if (!requestKey) return false;
+  if (isCurrentRecommendationRequest(requestId, requestKey, fallbackUser)) return false;
+  handleRecommendationLocationChange();
+  return true;
+}
+
+function isCurrentRecommendationRequest(requestId, requestKey, fallbackUser) {
+  if (requestId !== recommendationsRequestId) return false;
+  const latestUser = typeof window.getClimaUser === "function"
+    ? window.getClimaUser()
+    : fallbackUser;
+  return window.ClimaLocation.resolve(latestUser).requestKey === requestKey;
+}
+
+// Both provider weather and the location-only recommendation POST share this resolved identity.
+async function loadRecommendationsFromPython() {
+  if (isRecommendationsLoading) return;
+  isRecommendationsLoading = true;
+  const requestId = ++recommendationsRequestId;
+  const controller = new AbortController();
+  recommendationsController = controller;
+
+  const loadButton = document.querySelector("#load-recommendations-btn");
+  let weatherLoaded = false;
+  let requestKey = "";
+  let user = null;
 
   try {
-    // Disable button while loading.
-    loadButton.disabled = true;
+    if (loadButton) loadButton.disabled = true;
+    clearRecommendationCards();
+    setRecommendationStatus("Updating your recommendations...");
 
-    // Show loading message.
-    setRecommendationStatus("Loading Python-based recommendations...");
-
-    // Get the logged-in user from the current PHP session.
-    const user =
+    user =
       typeof requireClimaAuth === "function" ? await requireClimaAuth() : null;
-
-    // Stop if no user is found.
     if (!user) return;
 
-    // Use the saved profile location, or use Klaipėda as default.
-    const userLocation = user.location || "Klaipėda, Lithuania";
-
-    // api.php expects only the city name.
-    const city = getCityFromLocation(userLocation);
-
-    // Step 1: Get weather data from the existing Clima weather API.
-    const weatherResponse = await fetch(`api.php?city=${encodeURIComponent(city)}`);
-    const weatherData = await weatherResponse.json();
-
-    if (!weatherResponse.ok) {
-      throw new Error(weatherData.error || "Could not load weather data.");
+    const locationInfo = resolveRecommendationLocation(user);
+    requestKey = locationInfo.requestKey;
+    if (locationInfo.status !== "location") {
+      clearRecommendationWeatherCard("No location selected");
+      setRecommendationStatus(
+        locationInfo.status === "unavailable"
+          ? "The selected location is unavailable. Choose a valid location on the Dashboard."
+          : "Select a location to receive personalized recommendations.",
+      );
+      return;
     }
+    if (recommendationsWeatherKey !== locationInfo.requestKey) {
+      clearRecommendationWeatherCard("Loading weather...");
+    }
+    const targetLocationDisplay = locationInfo.display;
 
-    // Step 2: Update the top weather card.
-    updateRecommendationWeatherCard(weatherData, userLocation);
+    const weatherQuery = window.ClimaLocation.weatherParams(locationInfo);
+    if (!weatherQuery) throw new Error("location_unavailable");
+    const weatherResponse = await fetch(`api.php?${weatherQuery.toString()}`, {
+      method: "GET",
+      credentials: "include",
+      headers: { Accept: "application/json" },
+      signal: controller.signal,
+    });
+    const weatherData = await weatherResponse.json();
+    if (!weatherResponse.ok) throw new Error("weather_unavailable");
+    if (restartIfLocationChanged(requestId, requestKey, user)) return;
+    if (requestId !== recommendationsRequestId) return;
 
-    // Step 3: Send weather data to PHP.
-    // PHP will send it to Python and return Python's recommendation result.
+    updateRecommendationWeatherCard(weatherData, targetLocationDisplay);
+    weatherLoaded = true;
+    recommendationsWeatherKey = requestKey;
+
     const recommendationResponse = await fetch("backend/recommendations/generate.php", {
       method: "POST",
       headers: {
+        Accept: "application/json",
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({
-        weather: weatherData,
-      }),
+      credentials: "include",
+      body: JSON.stringify(window.ClimaLocation.recommendationPayload(locationInfo)),
+      signal: controller.signal,
     });
-
     const recommendationResult = await recommendationResponse.json();
+    if (!recommendationResponse.ok) throw new Error("recommendation_unavailable");
+    if (restartIfLocationChanged(requestId, requestKey, user)) return;
+    if (requestId !== recommendationsRequestId) return;
 
-    if (!recommendationResponse.ok) {
-      throw new Error(
-        recommendationResult.error || "Could not generate recommendations."
-      );
+    if (!recommendationResult || !recommendationResult.recommendations) {
+      throw new Error("recommendation_unavailable");
     }
-
-    // Step 4: Display the recommendation result returned by Python.
     updateRecommendationCards(recommendationResult.recommendations);
-
-    // Show success message.
-    setRecommendationStatus("Python recommendations updated successfully.");
+    setRecommendationStatus("Your recommendations are up to date.");
   } catch (error) {
-    // Show error message if something fails.
-    setRecommendationStatus(error.message || "Could not load recommendations.");
-
-    // Show full error in console for debugging.
-    console.error("Recommendation error:", error);
+    if (error?.name === "AbortError") return;
+    if (requestId !== recommendationsRequestId) return;
+    if (requestKey && restartIfLocationChanged(requestId, requestKey, user)) return;
+    if (requestKey && !isCurrentRecommendationRequest(requestId, requestKey, user)) return;
+    if (!weatherLoaded) {
+      clearRecommendationWeatherCard("Weather information is unavailable");
+      recommendationsWeatherKey = null;
+    }
+    clearRecommendationCards();
+    setRecommendationStatus("Recommendations are temporarily unavailable. Please try again.");
   } finally {
-    // Enable button again after loading.
-    loadButton.disabled = false;
-
-    // Re-render icons because the weather icon may have changed.
-    if (window.lucide) lucide.createIcons();
+    if (requestId === recommendationsRequestId) {
+      isRecommendationsLoading = false;
+      recommendationsController = null;
+      if (loadButton) loadButton.disabled = false;
+      if (window.lucide) lucide.createIcons();
+    }
   }
 }
 
 
 // Update the top weather summary card using data from api.php.
 function updateRecommendationWeatherCard(data, userLocation) {
-  const condition = data.condition || data.description || "Unknown";
-  const conditionLabel = formatConditionLabel(condition, data.description);
+  const condition = getRecommendationCondition(data);
+  const description = getRecommendationCondition({ condition: data.description });
+  const conditionLabel = condition
+    ? formatConditionLabel(condition, description || "")
+    : "Condition unavailable";
 
-  const temperature = Math.round(data.temperature);
-  const feelsLike = Math.round(data.feelsLike ?? data.temperature);
-  const humidity = data.humidity ?? "--";
-  const windSpeed = data.windSpeed ?? "--";
+  const temperature = readRecommendationMeasurement(data.temperature);
+  const feelsLike = readRecommendationMeasurement(data.feelsLike);
+  const humidity = readRecommendationMeasurement(data.humidity, 0, 100);
+  const windSpeed = readRecommendationMeasurement(data.windSpeed, 0);
+  const temperatureText = temperature === null ? "--°C" : `${Math.round(temperature)}°C`;
+  const feelsLikeText = feelsLike === null ? "--°C" : `${Math.round(feelsLike)}°C`;
+  const humidityText = humidity === null ? "--%" : `${Math.round(humidity)}%`;
+  const windText = windSpeed === null ? "-- m/s" : `${windSpeed} m/s`;
 
-  // Build a clean location label.
-  const locationLabel = data.country
-    ? `${data.city || getCityFromLocation(userLocation)}, ${data.country}`
-    : userLocation;
+  // Use provider labels when present, while retaining the selected label for coordinate-only results.
+  const resolvedCity = typeof data.city === "string" && data.city.trim()
+    ? data.city.trim()
+    : getCityFromLocation(userLocation);
+  const resolvedCountry = typeof data.country === "string" ? data.country.trim() : "";
+  const locationLabel = resolvedCity && resolvedCountry
+    ? `${resolvedCity}, ${resolvedCountry}`
+    : resolvedCity || userLocation || "Selected location";
 
   // Update location, temperature, and condition.
   setText("#recommendation-location", locationLabel);
-  setText("#recommendation-temperature", `${temperature}°C`);
+  setText("#recommendation-temperature", temperatureText);
   setText("#recommendation-condition", conditionLabel);
 
   // Update weather detail sentence.
   setText(
     "#recommendation-weather-detail",
-    `Feels like ${feelsLike}°C • Humidity ${humidity}% • Wind ${windSpeed} m/s`
+    `Feels like ${feelsLikeText} • Humidity ${humidityText} • Wind ${windText}`
   );
 
   // Update weather metrics.
-  setText("#recommendation-humidity", `${humidity}%`);
-  setText("#recommendation-wind", `${windSpeed} m/s`);
-  setText("#recommendation-feels-like", `${feelsLike}°C`);
+  setText("#recommendation-humidity", humidityText);
+  setText("#recommendation-wind", windText);
+  setText("#recommendation-feels-like", feelsLikeText);
 
   // Update weather icon.
   const iconWrapper = document.querySelector("#recommendation-weather-icon");
 
   if (iconWrapper) {
-    iconWrapper.innerHTML = `<i data-lucide="${getWeatherIcon(condition)}"></i>`;
+    iconWrapper.innerHTML = `<i data-lucide="${getWeatherIcon(condition || "")}"></i>`;
   }
+}
+
+function clearRecommendationWeatherCard(locationMessage) {
+  const isLoading = typeof locationMessage === "string" && /^loading/i.test(locationMessage);
+  setText("#recommendation-location", locationMessage);
+  setText("#recommendation-temperature", "--°C");
+  setText("#recommendation-condition", isLoading ? "Loading weather..." : "Weather information is unavailable");
+  setText(
+    "#recommendation-weather-detail",
+    isLoading ? "Updating weather details..." : "Weather details will appear when available.",
+  );
+  setText("#recommendation-humidity", "--%");
+  setText("#recommendation-wind", "-- m/s");
+  setText("#recommendation-feels-like", "--°C");
+  const icon = document.querySelector("#recommendation-weather-icon");
+  if (icon) icon.innerHTML = '<i data-lucide="cloud-off"></i>';
+}
+
+function clearRecommendationCards() {
+  const unavailable = "Recommendation unavailable with the current information.";
+  setText("#assistant-recommendation-text", unavailable);
+  setText("#wear-recommendation-page", "Clothing");
+  setText("#wear-recommendation-detail", unavailable);
+  setText("#wear-recommendation-reason", unavailable);
+  setText("#umbrella-recommendation-page", "Rain");
+  setText("#umbrella-recommendation-detail", unavailable);
+  setText("#umbrella-recommendation-reason", unavailable);
+  setText("#outdoor-recommendation-page", "Outdoor plans");
+  setText("#outdoor-recommendation-detail", unavailable);
+  setText("#outdoor-recommendation-reason", unavailable);
+  setText("#focus-recommendation-page", "Weather focus");
+  setText("#focus-recommendation-detail", unavailable);
+  setText("#focus-recommendation-reason", unavailable);
+  ["#reason-temperature", "#reason-rain", "#reason-profile", "#reason-humidity"]
+    .forEach((selector) => setText(selector, unavailable));
+  setText("#personalized-explanation", unavailable);
+}
+
+// Render only finite numeric values; a legitimate zero remains a measurement.
+function readRecommendationMeasurement(value, minimum = null, maximum = null) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  if (minimum !== null && value < minimum) return null;
+  if (maximum !== null && value > maximum) return null;
+  return value;
+}
+
+function getRecommendationCondition(data) {
+  for (const candidate of [data.condition, data.description]) {
+    if (typeof candidate !== "string") continue;
+    const value = candidate.trim();
+    if (value && !["unknown", "unavailable", "none", "null"].includes(value.toLowerCase())) {
+      return value;
+    }
+  }
+  return null;
 }
 
 
 // Display Python recommendation result on the page.
 function updateRecommendationCards(recommendations) {
-  if (!recommendations) {
-    setRecommendationStatus("No recommendation result was returned.");
+  if (!recommendations || typeof recommendations !== "object" || Array.isArray(recommendations)) {
+    clearRecommendationCards();
     return;
   }
 
@@ -146,51 +280,51 @@ function updateRecommendationCards(recommendations) {
   const rain = cards.rain || {};
   const outdoor = cards.outdoor || {};
   const focus = cards.focus || {};
+  const unavailable = "Recommendation unavailable with the current information.";
 
   // Assistant summary.
   setText(
     "#assistant-recommendation-text",
-    recommendations.assistant || "Clima generated your daily recommendation."
+    recommendations.assistant || unavailable
   );
 
   // Clothing card.
-  setText("#wear-recommendation-page", clothing.title || "Clothing advice");
-  setText("#wear-recommendation-detail", clothing.detail || "No clothing detail available.");
-  setText("#wear-recommendation-reason", clothing.reason || "No clothing reason available.");
+  setText("#wear-recommendation-page", clothing.title || "Clothing");
+  setText("#wear-recommendation-detail", clothing.detail || unavailable);
+  setText("#wear-recommendation-reason", clothing.reason || unavailable);
 
   // Rain preparation card.
-  setText("#umbrella-recommendation-page", rain.title || "Rain preparation");
-  setText("#umbrella-recommendation-detail", rain.detail || "No rain detail available.");
-  setText("#umbrella-recommendation-reason", rain.reason || "No rain reason available.");
+  setText("#umbrella-recommendation-page", rain.title || "Rain");
+  setText("#umbrella-recommendation-detail", rain.detail || unavailable);
+  setText("#umbrella-recommendation-reason", rain.reason || unavailable);
 
   // Outdoor activity card.
-  setText("#outdoor-recommendation-page", outdoor.title || "Outdoor activity");
-  setText("#outdoor-recommendation-detail", outdoor.detail || "No outdoor detail available.");
-  setText("#outdoor-recommendation-reason", outdoor.reason || "No outdoor reason available.");
+  setText("#outdoor-recommendation-page", outdoor.title || "Outdoor plans");
+  setText("#outdoor-recommendation-detail", outdoor.detail || unavailable);
+  setText("#outdoor-recommendation-reason", outdoor.reason || unavailable);
 
   // Profile-based weather guidance card.
-  setText("#focus-recommendation-page", focus.title || "Personal weather guidance");
-  setText("#focus-recommendation-detail", focus.detail || "No profile-based weather guidance available.");
-  setText("#focus-recommendation-reason", focus.reason || "No profile-based weather explanation available.");
+  setText("#focus-recommendation-page", focus.title || "Weather focus");
+  setText("#focus-recommendation-detail", focus.detail || unavailable);
+  setText("#focus-recommendation-reason", focus.reason || unavailable);
 
   // Bottom explanation section.
-  setText("#reason-temperature", reasons.temperature || clothing.reason || "Temperature checked.");
-  setText("#reason-rain", reasons.rain || rain.reason || "Rain condition checked.");
-  setText("#reason-profile", reasons.profile || outdoor.profileReason || "Profile preferences checked.");
-  setText("#reason-humidity", reasons.humidity || "Humidity checked.");
+  setText("#reason-temperature", reasons.temperature || clothing.reason || unavailable);
+  setText("#reason-rain", reasons.rain || rain.reason || unavailable);
+  setText("#reason-profile", reasons.profile || outdoor.profileReason || unavailable);
+  setText("#reason-humidity", reasons.humidity || unavailable);
 
   // Final explanation paragraph.
   setText(
     "#personalized-explanation",
-    recommendations.explanation ||
-      "Clima used your saved profile and current weather data to generate these recommendations."
+    recommendations.explanation || unavailable
   );
 }
 
 
-// Get only the city name from a saved location like "Klaipėda, Lithuania".
+// Get only the city name from a saved location label.
 function getCityFromLocation(location) {
-  return String(location || "Klaipėda")
+  return String(location || "")
     .split(",")[0]
     .trim();
 }

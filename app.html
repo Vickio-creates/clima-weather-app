@@ -20,12 +20,13 @@
   <!-- Icons -->
   <script src="https://unpkg.com/lucide@latest"></script>
   <script src="scripts/auth.js" defer></script>
+  <script src="scripts/location-context.js" defer></script>
   <script src="scripts/app.js" defer></script>
 
   <!-- Font -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght=100..900&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap" rel="stylesheet">
 </head>
 
 <body class="dashboard-page" data-require-auth="true">
@@ -41,13 +42,46 @@
       </a>
 
       <div class="dashboard-actions">
-        <a href="notifications.html" class="icon-action" aria-label="Notifications">
-          <i data-lucide="bell"></i>
-          <span class="notification-badge">2</span>
+        <a href="alerts.html" id="dashboard-alert-link" class="icon-action" aria-label="Open weather alerts">
+          <i data-lucide="bell" aria-hidden="true"></i>
+          <span id="dashboard-alert-count" class="notification-badge" aria-hidden="true" hidden></span>
         </a>
-        <a href="profile.html" class="icon-action" aria-label="Profile">
-          <i data-lucide="user-round"></i>
-        </a>
+        <div class="profile-menu" data-profile-menu>
+          <button
+            type="button"
+            id="dashboard-profile-menu-trigger"
+            class="icon-action profile-menu-trigger"
+            aria-label="Open account and navigation menu"
+            aria-expanded="false"
+            aria-controls="dashboard-profile-menu-list"
+          >
+            <i data-lucide="user-round" aria-hidden="true"></i>
+            <i data-lucide="chevron-down" class="profile-menu-chevron" aria-hidden="true"></i>
+          </button>
+          <nav
+            id="dashboard-profile-menu-list"
+            class="profile-dropdown"
+            aria-label="Account and application navigation"
+            hidden
+          >
+            <ul>
+              <li><a class="profile-dropdown-item" href="profile.html">Profile</a></li>
+              <li><a class="profile-dropdown-item" href="assistant-chat.html">Weather Assistant</a></li>
+              <li><a class="profile-dropdown-item" href="recommendations.html">Recommendations</a></li>
+              <li><a class="profile-dropdown-item" href="forecast.html">Forecast</a></li>
+              <li><a class="profile-dropdown-item" href="alerts.html">Alerts</a></li>
+              <li>
+                <a class="profile-dropdown-item" href="settings.html">Settings</a>
+              </li>
+              <li>
+                <a class="profile-dropdown-item profile-dropdown-logout" href="login.html" data-logout>
+                  <i data-lucide="log-out" aria-hidden="true"></i>
+                  <span>Log out</span>
+                </a>
+              </li>
+            </ul>
+          </nav>
+        </div>
         <a href="login.html" class="logout-button" data-logout>
           <i data-lucide="log-out"></i>
           <span>Log out</span>
@@ -71,6 +105,10 @@
               <div class="input-box">
                 <input type="text" id="city-input" placeholder="Enter a city..." />
 
+                <button type="button" id="current-location-btn" class="search-icon" aria-label="Use my current location" title="Use my current location" style="background: transparent; border: none; padding: 0; cursor: pointer;">
+                  <i data-lucide="locate-fixed"></i>
+                </button>
+
                 <span id="search-icon" class="search-icon" role="button" tabindex="0" aria-label="Search city">
                   <i data-lucide="search"></i>
                 </span>
@@ -82,7 +120,7 @@
               <div class="card-header">
                 <span>Recent Searches</span>
                 <div class="see-all">
-                  <a href="#" id="see-all-searches">See All</a>
+                  <button type="button" id="see-all-searches" aria-haspopup="dialog" aria-controls="search-history-modal" aria-expanded="false">See All</button>
                   <i data-lucide="chevron-right"></i>
                 </div>
               </div>
@@ -100,10 +138,7 @@
               </div>
               <p>Here's your personalized weather guidance for today.</p>
               <ul class="ai-list">
-                <li><span>Now</span> Loading live weather guidance.</li>
-                <li><span>Wear</span> Checking what fits the conditions.</li>
-                <li><span>Rain</span> Checking if you need an umbrella.</li>
-                <li><span>Plan</span> Checking outdoor conditions.</li>
+                <li>Loading weather guidance...</li>
               </ul>
               <form class="ai-input" action="#" aria-label="Ask Clima">
                 <input type="text" placeholder="Ask Clima anything..." />
@@ -120,8 +155,8 @@
     
     <!-- Location Header -->
     <div class="open-location">
-      <span class="country" id="country">Lithuania</span>
-      <h2 class="city" id="city-name">Klaipėda</h2>
+      <span class="country" id="country">Loading weather...</span>
+      <h2 class="city" id="city-name">Loading location...</h2>
     </div>
 
     <!-- Greeting -->
@@ -133,20 +168,20 @@
     <div class="weather">
       <div class="weather-main">
         <div id="weather-icon-wrapper">
-          <i class="location-icon-big" data-lucide="cloud"></i>
+          <i class="location-icon-big" data-lucide="circle-help"></i>
         </div>
         <div class="temp">
-          <p id="temperature">15°C</p>
+          <p id="temperature">--°C</p>
         </div>
       </div>
 
 
       <div class="weather-details-summary">
         <p class="feels-like-line">
-        <span id="feels-like">--</span> • <span id="description">--</span>
+        <span id="feels-like">Feels like --</span> • <span id="description">Loading weather...</span>
         </p>
         <p class="weather-meta">
-          <span id="weather-summary">--</span> 
+          <span id="weather-summary">Loading weather details...</span>
         </p>
       </div>
     </div>
@@ -159,34 +194,9 @@
       <h3 id="hourly-title">TODAY AT A GLANCE</h3>
       <div class="hourly-list">
         <article class="hourly-item">
-          <span>Now</span>
-          <i data-lucide="cloud"></i>
-          <strong>15°C</strong>
-        </article>
-        <article class="hourly-item">
-          <span>03:00</span>
-          <i data-lucide="cloud-rain"></i>
-          <strong>16°C</strong>
-        </article>
-        <article class="hourly-item">
-          <span>06:00</span>
-          <i data-lucide="cloud-rain"></i>
-          <strong>16°C</strong>
-        </article>
-        <article class="hourly-item">
-          <span>09:00</span>
-          <i data-lucide="cloud-rain"></i>
-          <strong>18°C</strong>
-        </article>
-        <article class="hourly-item">
-          <span>12:00</span>
-          <i data-lucide="cloud-rain"></i>
-          <strong>18°C</strong>
-        </article>
-        <article class="hourly-item">
-          <span>15:00</span>
-          <i data-lucide="cloud-rain"></i>
-          <strong>18°C</strong>
+          <span>Loading...</span>
+          <i data-lucide="circle-help"></i>
+          <strong>--°C</strong>
         </article>
       </div>
     </section>
@@ -198,37 +208,37 @@
 
         <!-- LOWER ROW: HORIZONTAL ECO-QUICK CARDS ROW (Matches Mockup) -->
         <section class="quick-cards-row" aria-label="Weather recommendations">
-          <a class="quick-card" href="alert-heavy-rain.html">
+          <a class="quick-card" href="alerts.html" id="dashboard-alert-card" data-dashboard-alert-card aria-busy="true">
             <span class="quick-icon"><i data-lucide="bell"></i></span>
-            <div class="quick-card-text">
-              <h3>No Active Alerts</h3>
-              <p>You're all caught up!</p>
+            <div class="quick-card-text" aria-live="polite" aria-atomic="true">
+              <h3 id="dashboard-alert-title">Checking current weather</h3>
+              <p id="dashboard-alert-message">Alert information will appear after the weather check.</p>
             </div>
-            <span class="status-badge-icon">
-              <i data-lucide="check-circle-2"></i>
+            <span class="status-badge-icon" id="dashboard-alert-indicator" aria-hidden="true">
+              <i data-lucide="loader-circle"></i>
             </span>
           </a>
-          <a class="quick-card" href="profile.html">
+          <a class="quick-card" href="assistant-chat.html" data-assistant-question="What should I wear today?">
             <span class="quick-icon"><i data-lucide="shirt"></i></span>
             <div class="quick-card-text">
               <h3>What to Wear?</h3>
-              <p id="wear-recommendation">Checking...</p>
+              <p id="wear-recommendation">Loading...</p>
             </div>
             <i data-lucide="chevron-right" class="quick-arrow"></i>
           </a>
-          <a class="quick-card" href="forecast-precipitation.html">
+          <a class="quick-card" href="assistant-chat.html" data-assistant-question="Should I bring an umbrella today?">
             <span class="quick-icon"><i data-lucide="umbrella"></i></span>
             <div class="quick-card-text">
               <h3>Umbrella?</h3>
-              <p id="umbrella-recommendation">Checking...</p>
+              <p id="umbrella-recommendation">Loading...</p>
             </div>
             <i data-lucide="chevron-right" class="quick-arrow"></i>
           </a>
-          <a class="quick-card" href="forecast-hourly.html">
+          <a class="quick-card" href="assistant-chat.html" data-assistant-question="Is the weather suitable for outdoor activities today?">
             <span class="quick-icon"><i data-lucide="person-standing"></i></span>
             <div class="quick-card-text">
               <h3>Outdoor Plans?</h3>
-              <p id="outdoor-recommendation">Checking...</p>
+              <p id="outdoor-recommendation">Loading...</p>
             </div>
             <i data-lucide="chevron-right" class="quick-arrow"></i>
           </a>
@@ -239,67 +249,67 @@
      <!-- RIGHT PANEL (FORECAST & DETAILS) -->
 <section class="right-panel">
   <div class="forecast-card">
-    <h3 class="forecast-title"><a href="forecast-daily.html">7-DAYS FORECAST</a></h3>
+    <h3 class="forecast-title"><a href="forecast.html">Weather Forecast</a></h3>
     
     <div class="forecast-days">
 
       <!-- Day Item 1 (Selected/Active in mockup) -->
       <div class="forecast-item selected-day">
-        <span class="week-day" id="day-1-name">Mon</span>
-        <span class="day-icon"><i id="day-1-icon" data-lucide="cloud"></i></span>
-        <span class="temp-day" id="day-1-temp">18°C</span>
+        <span class="week-day" id="day-1-name">Loading...</span>
+        <span class="day-icon"><i id="day-1-icon" data-lucide="circle-help"></i></span>
+        <span class="temp-day" id="day-1-temp">--°C</span>
       </div>
 
       <div class="forecast-divider" aria-hidden="true"></div>
 
       <!-- Day Item 2 -->
       <div class="forecast-item">
-        <span class="week-day" id="day-2-name">Tue</span>
-        <span class="day-icon"><i id="day-2-icon" data-lucide="sun"></i></span>
-        <span class="temp-day" id="day-2-temp">19°C</span>
+        <span class="week-day" id="day-2-name">--</span>
+        <span class="day-icon"><i id="day-2-icon" data-lucide="circle-help"></i></span>
+        <span class="temp-day" id="day-2-temp">--°C</span>
       </div>
 
       <div class="forecast-divider" aria-hidden="true"></div>
 
       <!-- Day Item 3 -->
       <div class="forecast-item">
-        <span class="week-day" id="day-3-name">Wed</span>
-        <span class="day-icon"><i id="day-3-icon" data-lucide="cloud-rain"></i></span>
-        <span class="temp-day" id="day-3-temp">17°C</span>
+        <span class="week-day" id="day-3-name">--</span>
+        <span class="day-icon"><i id="day-3-icon" data-lucide="circle-help"></i></span>
+        <span class="temp-day" id="day-3-temp">--°C</span>
       </div>
 
       <div class="forecast-divider" aria-hidden="true"></div>
 
       <!-- Day Item 4 -->
       <div class="forecast-item">
-        <span class="week-day" id="day-4-name">Thu</span>
-        <span class="day-icon"><i id="day-4-icon" data-lucide="cloud"></i></span>
-        <span class="temp-day" id="day-4-temp">18°C</span>
+        <span class="week-day" id="day-4-name">--</span>
+        <span class="day-icon"><i id="day-4-icon" data-lucide="circle-help"></i></span>
+        <span class="temp-day" id="day-4-temp">--°C</span>
       </div>
 
       <div class="forecast-divider" aria-hidden="true"></div>
 
       <!-- Day Item 5 -->
       <div class="forecast-item">
-        <span class="week-day" id="day-5-name">Fri</span>
-        <span class="day-icon"><i id="day-5-icon" data-lucide="sun"></i></span>
-        <span class="temp-day" id="day-5-temp">20°C</span>
+        <span class="week-day" id="day-5-name">--</span>
+        <span class="day-icon"><i id="day-5-icon" data-lucide="circle-help"></i></span>
+        <span class="temp-day" id="day-5-temp">--°C</span>
       </div>
 
       <div class="forecast-divider" aria-hidden="true"></div>
 
       <!-- Day Item 6 -->
       <div class="forecast-item">
-        <span class="week-day" id="day-6-name">Sat</span>
-        <span class="day-icon"><i id="day-6-icon" data-lucide="sun"></i></span>
-        <span class="temp-day" id="day-6-temp">21°C</span>
+        <span class="week-day" id="day-6-name">--</span>
+        <span class="day-icon"><i id="day-6-icon" data-lucide="circle-help"></i></span>
+        <span class="temp-day" id="day-6-temp">--°C</span>
       </div>
 
       <!-- Day Item 7 -->
       <div class="forecast-item">
-        <span class="week-day" id="day-7-name">Sun</span>
-        <span class="day-icon"><i id="day-7-icon" data-lucide="cloud-rain"></i></span>
-        <span class="temp-day" id="day-7-temp">19°C</span>
+        <span class="week-day" id="day-7-name">--</span>
+        <span class="day-icon"><i id="day-7-icon" data-lucide="circle-help"></i></span>
+        <span class="temp-day" id="day-7-temp">--°C</span>
       </div>
 
     </div>
@@ -314,7 +324,7 @@
           <span class="weather-icon"><i data-lucide="droplets"></i></span>
           <span>Humidity</span>
         </div>
-        <span id="humidity-value">81%</span>
+        <span id="humidity-value">--</span>
       </div>
 
       <div class="detail-item">
@@ -322,7 +332,7 @@
           <span class="weather-icon"><i data-lucide="wind"></i></span>
           <span>Wind</span>
         </div>
-        <span id="wind-value">14 km/h</span>
+        <span id="wind-value">--</span>
       </div>
 
       <div class="detail-item">
@@ -330,7 +340,7 @@
           <span class="weather-icon"><i data-lucide="thermometer"></i></span>
           <span>Feels Like</span>
         </div>
-        <span id="feels-like-value">21°C</span>
+        <span id="feels-like-value">--</span>
       </div>
 
       <a class="detail-item" href="forecast-air-quality.html">
@@ -346,7 +356,7 @@
           <span class="weather-icon"><i data-lucide="sunrise"></i></span>
           <span>Sunrise</span>
         </div>
-        <span id="sunrise-value">04:51</span>
+        <span id="sunrise-value">--</span>
       </div>
 
       <div class="detail-item">
@@ -354,7 +364,7 @@
           <span class="weather-icon"><i data-lucide="sunset"></i></span>
           <span>Sunset</span>
         </div>
-        <span id="sunset-value">22:00</span>
+        <span id="sunset-value">--</span>
       </div>
     </div>
   </div>
@@ -363,10 +373,10 @@
     </div>
   </main>
 
-  <div class="history-modal" id="search-history-modal" hidden>
+  <div class="history-modal" id="search-history-modal" role="dialog" aria-modal="true" aria-labelledby="search-history-title" tabindex="-1" hidden>
     <div class="history-modal-card">
       <div class="history-modal-header">
-        <h3>Search history</h3>
+        <h3 id="search-history-title">Search history</h3>
         <button type="button" id="close-search-history" aria-label="Close search history">
           <i data-lucide="x"></i>
         </button>

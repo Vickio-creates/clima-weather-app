@@ -2,142 +2,88 @@
 
 declare(strict_types=1);
 
-// Load helper files.
-// response.php gives us requirePost(), readJsonBody(), jsonResponse(), and session handling.
-// user.php gives us requireLoggedInUserId() and fetchUserPayload().
-// dbconnection.php gives us getPDO().
+header('Content-Type: application/json; charset=utf-8');
+
 require_once __DIR__ . '/../helpers/response.php';
 require_once __DIR__ . '/../helpers/user.php';
+require_once __DIR__ . '/../helpers/recommendation_weather.php';
+require_once __DIR__ . '/../helpers/api_rate_limits.php';
 require_once __DIR__ . '/../config/dbconnection.php';
 
-try {
-    // This endpoint should only accept POST requests.
-    requirePost();
+/** Execute one authenticated recommendation request using trusted cached weather. */
+function climaHandleRecommendationRequest(): void
+{
+    try {
+        climaRecommendationValidateRequestMetadata($_SERVER);
+        startClimaSession();
+        $userId = requireLoggedInUserId();
+        $request = climaRecommendationDecodeRequest(climaRecommendationReadRequestBody());
 
-    // Start the session so we can know which user is logged in.
-    startClimaSession();
+        // Consume limits before profile, cache, or Python work to protect server resources.
+        try {
+            $identity = climaResolveRequestIdentity();
+            $protectionPdo = climaGetProtectionPdo();
+            $rules = climaRateLimitRulesForRequest('recommendations', $identity);
+            if (!climaRateLimitConsume($protectionPdo, $rules)) {
+                throw new ClimaRecommendationRequestException(
+                    'Too many recommendation requests. Please try again later.',
+                    429
+                );
+            }
+        } catch (ClimaRecommendationRequestException $error) {
+            throw $error;
+        } catch (Throwable) {
+            // A missing HMAC key or unavailable rate-limit storage must fail closed.
+            throw new ClimaRecommendationProtectionException();
+        }
 
-    // Get the logged-in user's ID from the session.
-    $userId = requireLoggedInUserId();
+        $user = fetchUserPayload($protectionPdo, $userId);
+        if (!$user) {
+            throw new ClimaRecommendationRequestException('User profile could not be loaded.', 404);
+        }
 
-    // Read JSON sent from recommendations.js.
-    $data = readJsonBody();
+        $location = $request['source'] === 'profile'
+            ? climaRecommendationResolveProfileLocation($user)
+            : $request;
 
-    // Get weather data sent from JavaScript.
-    $weather = $data['weather'] ?? null;
+        // This lookup shares api.php's cache identity and expiry checks. It never calls OpenWeather.
+        $weather = climaRecommendationReadCachedWeather(
+            static fn (string $cacheType, string $cacheKey): ?array => climaWeatherCacheGet($protectionPdo, $cacheKey),
+            $location
+        );
+        $pythonPayload = climaRecommendationBuildPythonPayload($weather, $user);
+        $recommendations = climaRecommendationRunPython($pythonPayload);
 
-    if (!is_array($weather)) {
-        jsonResponse(['error' => 'Weather data is missing.'], 422);
+        jsonResponse([
+            'message' => 'Recommendations generated successfully.',
+            'recommendations' => $recommendations,
+        ]);
+    } catch (ClimaRecommendationRequestException $error) {
+        jsonResponse(['error' => $error->getMessage()], $error->httpStatus);
+    } catch (ClimaRecommendationWeatherUnavailableException) {
+        jsonResponse([
+            'error' => 'Weather data is temporarily unavailable. Refresh weather and try again.',
+        ], 503);
+    } catch (ClimaRecommendationPythonException $error) {
+        error_log('Recommendation engine unavailable (' . get_class($error) . ').');
+        jsonResponse(['error' => 'Personalized recommendations are temporarily unavailable.'], 503);
+    } catch (ClimaRecommendationProtectionException) {
+        error_log('Recommendation protection infrastructure is unavailable.');
+        jsonResponse(['error' => 'Recommendation service is temporarily unavailable.'], 503);
+    } catch (ClimaApiProtectionException) {
+        error_log('Recommendation cache or protection storage is unavailable.');
+        jsonResponse(['error' => 'Recommendation service is temporarily unavailable.'], 503);
+    } catch (Throwable $error) {
+        // Keep private exception details out of the browser and operational logs.
+        error_log('Recommendation generation failed (' . get_class($error) . ').');
+        jsonResponse(['error' => 'Recommendations could not be generated right now.'], 500);
     }
-
-    // Connect to the database.
-    $pdo = getPDO();
-
-    // Get the logged-in user's profile and saved preferences.
-    $user = fetchUserPayload($pdo, $userId);
-
-    if (!$user) {
-        jsonResponse(['error' => 'User profile could not be loaded.'], 404);
-    }
-
-    // Prepare the data that will be sent to Python.
-    $pythonPayload = [
-        'weather' => $weather,
-        'user' => $user,
-    ];
-
-    // Run the Python recommendation engine.
-    $recommendations = runPythonRecommendationEngine($pythonPayload);
-
-    // Return Python's result back to JavaScript.
-    jsonResponse([
-        'message' => 'Recommendations generated successfully.',
-        'recommendations' => $recommendations,
-    ]);
-
-} catch (Throwable $error) {
-    // Return any server error as JSON.
-    jsonResponse(['error' => $error->getMessage()], 500);
 }
 
-
-// Run the Python recommendation engine and return its JSON result.
-function runPythonRecommendationEngine(array $payload): array
+final class ClimaRecommendationProtectionException extends RuntimeException
 {
-    // Find the Python file.
-    $pythonScript = realpath(__DIR__ . '/../python/recommendation_engine.py');
+}
 
-    if (!$pythonScript) {
-        jsonResponse(['error' => 'Python recommendation engine file was not found.'], 500);
-    }
-
-    // Convert PHP array to JSON so Python can read it.
-    $inputJson = json_encode($payload, JSON_UNESCAPED_UNICODE);
-
-    if ($inputJson === false) {
-        jsonResponse(['error' => 'Could not prepare data for Python.'], 500);
-    }
-
-    // Try python3 first, then python.
-    // On Mac, python3 is usually correct.
-    $pythonCommands = ['python3', 'python'];
-
-    $lastError = '';
-
-    foreach ($pythonCommands as $pythonCommand) {
-        // Build the command safely.
-        $command = $pythonCommand . ' ' . escapeshellarg($pythonScript);
-
-        // Tell PHP how to communicate with the Python script.
-        $descriptors = [
-            0 => ['pipe', 'r'], // Python input
-            1 => ['pipe', 'w'], // Python output
-            2 => ['pipe', 'w'], // Python error
-        ];
-
-        // Start the Python process.
-        $process = proc_open($command, $descriptors, $pipes);
-
-        if (!is_resource($process)) {
-            $lastError = 'Could not start Python process.';
-            continue;
-        }
-
-        // Send JSON data to Python.
-        fwrite($pipes[0], $inputJson);
-        fclose($pipes[0]);
-
-        // Read Python output and errors.
-        $output = stream_get_contents($pipes[1]);
-        fclose($pipes[1]);
-
-        $errorOutput = stream_get_contents($pipes[2]);
-        fclose($pipes[2]);
-
-        // Close the Python process and get exit code.
-        $exitCode = proc_close($process);
-
-        // If Python ran successfully, decode its JSON response.
-        if ($exitCode === 0 && trim($output) !== '') {
-            $decoded = json_decode($output, true);
-
-            if (json_last_error() === JSON_ERROR_NONE && is_array($decoded)) {
-                return $decoded;
-            }
-
-            jsonResponse([
-                'error' => 'Python returned invalid JSON.',
-                'details' => json_last_error_msg(),
-            ], 500);
-        }
-
-        // Save the error in case this Python command failed.
-        $lastError = trim($errorOutput ?: $output ?: "Python command failed: {$pythonCommand}");
-    }
-
-    // If both python3 and python failed, return an error.
-    jsonResponse([
-        'error' => 'Could not run Python recommendation engine.',
-        'details' => $lastError,
-    ], 500);
+if (!defined('CLIMA_RECOMMENDATION_ENDPOINT_TESTING')) {
+    climaHandleRecommendationRequest();
 }

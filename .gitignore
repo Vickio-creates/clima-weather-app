@@ -2,5 +2,19 @@ config.php
 database.php
 /backend/config/security.php
 .env
+.env.*
+!.env.example
+!.env.*.example
 .DS_Store
 node_modules/
+
+# Keep generated Python bytecode out of source-control changes.
+__pycache__/
+*.py[cod]
+
+# Ignore local logs, temporary files, and editor backup copies.
+*.log
+*.tmp
+*.temp
+*.bak
+*~
