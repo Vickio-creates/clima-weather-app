@@ -15,7 +15,7 @@
  *    using the identical HMAC cache-key specification as api.php.
  * 4. Extracts forecast intervals as a flat list and aggregates them using
  *    backend/helpers/weather_forecast.php with the timezone offset from current weather.
- * 5. Passes recent conversation history (prompt and response) to Python for context.
+ * 5. Passes recent prompts and bounded stored weather context to Python for follow-ups.
  * 6. Invokes backend/python/assistant_engine.py with strict timeout and pipe management.
  * 7. Records user prompt, weather snapshot, and assistant response in chat_history.
  */
@@ -26,25 +26,29 @@ header('Content-Type: application/json; charset=utf-8');
 
 // Load existing helpers and configuration
 require_once __DIR__ . '/../helpers/response.php';
+climaApplyNoStoreHeaders();
 require_once __DIR__ . '/../helpers/user.php';
+require_once __DIR__ . '/../helpers/auth_security.php';
 require_once __DIR__ . '/../helpers/api_rate_limits.php';
+require_once __DIR__ . '/../helpers/assistant_python.php';
 require_once __DIR__ . '/../helpers/weather_api_cache.php';
 require_once __DIR__ . '/../helpers/weather_forecast.php';
+require_once __DIR__ . '/../helpers/location_display.php';
 require_once __DIR__ . '/../helpers/assistant_recommendation_cards.php';
 require_once __DIR__ . '/../config/dbconnection.php';
 
 function assistantJsonError(int $status, string $message): void
 {
     http_response_code($status);
+    climaApplyNoStoreHeaders();
     echo json_encode(['success' => false, 'error' => $message], JSON_UNESCAPED_UNICODE);
     exit;
 }
-
 try {
     // -------------------------------------------------------------
-    // 1. HTTP METHOD & SESSION AUTHENTICATION
+    // 1. REQUEST BOUNDARY & SESSION AUTHENTICATION
     // -------------------------------------------------------------
-    requirePost();
+    climaAuthValidateRequestMetadata($_SERVER);
     startClimaSession();
     $userId = requireLoggedInUserId();
 
@@ -77,17 +81,17 @@ try {
         }
     } catch (ClimaApiProtectionException $protectionError) {
         // Enforce fail-closed security: if protection storage/HMAC is unavailable, reject request
-        error_log('Assistant rate-limit protection error: ' . $protectionError->getMessage());
+        climaAuthLogFailure('assistant_rate_limit', $protectionError);
         assistantJsonError(503, 'Weather assistant protection is temporarily unavailable.');
     } catch (Throwable $protectionError) {
-        error_log('Assistant protection unexpected error: ' . $protectionError->getMessage());
+        climaAuthLogFailure('assistant_protection', $protectionError);
         assistantJsonError(503, 'Weather assistant protection is temporarily unavailable.');
     }
 
     // -------------------------------------------------------------
     // 3. INPUT VALIDATION
     // -------------------------------------------------------------
-    $inputData = readJsonBody();
+    $inputData = climaAuthReadRequestBody();
     $rawPrompt = $inputData['message'] ?? ($inputData['prompt'] ?? '');
 
     if (!is_string($rawPrompt)) {
@@ -112,8 +116,7 @@ try {
         assistantJsonError(404, 'User profile could not be loaded.');
     }
 
-    // Query user_profiles directly to get the genuine saved location,
-    // avoiding fetchUserPayload's default fallback to 'Klaipėda, Lithuania'.
+    // Read the stored location directly so an empty onboarding value stays empty.
     $profileStmt = $pdo->prepare(
         'SELECT default_location FROM user_profiles WHERE user_id = ? LIMIT 1'
     );
@@ -220,11 +223,12 @@ try {
     $weatherPayload = ['available' => false];
     $forecastPayload = [];
     $locationLocalDate = null;
+    $requestCity = $targetCity;
 
     if ($locationAvailable) {
         $trustedData = assistantResolveTrustedWeather(
             $pdo,
-            $targetCity,
+            $requestCity,
             $gpsCoordinates['lat'] ?? null,
             $gpsCoordinates['lon'] ?? null
         );
@@ -232,6 +236,14 @@ try {
             $weatherPayload = $trustedData['current'];
             $forecastPayload = $trustedData['forecast'];
             $locationLocalDate = $trustedData['locationLocalDate'] ?? null;
+            // The request has already used its original city or GPS coordinates; this only normalizes conversational display metadata.
+            $displayLocation = climaCanonicalizeWeatherLocation(
+                $requestCity,
+                $targetLocation,
+                $trustedData['canonicalCity'] ?? null
+            );
+            $targetCity = $displayLocation['city'];
+            $targetLocation = $displayLocation['display'];
         }
     }
 
@@ -239,7 +251,7 @@ try {
     // 6. RETRIEVE RECENT CHAT HISTORY (FOR CONTEXT & FOLLOW-UPS)
     // -------------------------------------------------------------
     $historyStmt = $pdo->prepare(
-        'SELECT user_prompt, assistant_response
+        'SELECT user_prompt, assistant_response, weather_context
          FROM chat_history
          WHERE user_id = ?
          ORDER BY created_at DESC, id DESC
@@ -250,10 +262,21 @@ try {
 
     $recentExchanges = [];
     foreach ($recentRows as $r) {
-        $recentExchanges[] = [
+        $exchange = [
             'prompt' => $r['user_prompt'],
             'response' => $r['assistant_response'],
         ];
+        $storedContext = null;
+        if (is_string($r['weather_context'] ?? null) && strlen($r['weather_context']) <= 32768) {
+            $decodedContext = json_decode($r['weather_context'], true);
+            if (is_array($decodedContext)) {
+                $storedContext = climaAssistantSanitizeHistoricalWeatherContext($decodedContext, true);
+            }
+        }
+        if ($storedContext !== null) {
+            $exchange['weather_context'] = $storedContext;
+        }
+        $recentExchanges[] = $exchange;
     }
 
     // -------------------------------------------------------------
@@ -272,7 +295,7 @@ try {
         'locationLocalDate' => $locationLocalDate,
         'user' => [
             'name' => $user['name'] ?? 'User',
-            'activity' => $user['activity'] ?? 'Walking',
+            'activity' => $user['activity'] ?? '',
             'preferences' => [
                 'assistantTone' => $user['preferences']['assistantTone'] ?? [],
                 'weatherSensitivities' => $user['preferences']['weatherSensitivities'] ?? [],
@@ -297,6 +320,45 @@ try {
         $locationLocalDate,
         $forecastPayload
     );
+    $weatherSummary = climaAssistantValidateWeatherSummary(
+        $assistantResult['weather_summary'] ?? null,
+        $targetCity !== '' ? $targetCity : null,
+        $targetLocation !== '' ? $targetLocation : null,
+        $weatherPayload,
+        $locationLocalDate,
+        $forecastPayload,
+        true
+    );
+
+    // History metadata is optional. The endpoint keeps only known fields and reuses
+    // the same validated snapshots that are returned to the current browser response.
+    $rawAssistantContext = $assistantResult['assistant_context'] ?? null;
+    $normalizedAssistantContext = climaAssistantSanitizeHistoricalWeatherContext([
+        'assistant_context' => $rawAssistantContext,
+    ]);
+    $assistantContext = is_array($normalizedAssistantContext)
+        ? ($normalizedAssistantContext['assistant_context'] ?? null)
+        : null;
+    $contextualIntent = is_string($assistantResult['intent'] ?? null)
+        ? $assistantResult['intent']
+        : '';
+    if ($assistantContext !== null && in_array($contextualIntent, ['current_weather', 'forecast', 'rain', 'clothing', 'outdoor', 'alerts'], true)) {
+        $contextLocation = $assistantContext['location'] ?? [];
+        if (
+            ($assistantContext['context_intent'] ?? null) !== $contextualIntent ||
+            ($contextLocation['city'] ?? null) !== $targetCity ||
+            ($contextLocation['display'] ?? null) !== $targetLocation
+        ) {
+            $assistantContext = null;
+        } else {
+            if ($weatherSummary !== null) {
+                $assistantContext['weather_summary'] = $weatherSummary;
+            } else {
+                unset($assistantContext['weather_summary']);
+            }
+            $assistantContext['recommendation_cards'] = $recommendationCards;
+        }
+    }
 
     // -------------------------------------------------------------
     // 8. PERSIST CONVERSATION IN DATABASE
@@ -311,6 +373,12 @@ try {
         $weatherSnapshot,
         $recommendationCards
     );
+    if ($weatherSummary !== null) {
+        $weatherSnapshot['weather_summary'] = $weatherSummary;
+    }
+    if ($assistantContext !== null) {
+        $weatherSnapshot['assistant_context'] = $assistantContext;
+    }
     $weatherContextJson = json_encode(
         $weatherSnapshot,
         JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES
@@ -343,10 +411,15 @@ try {
         'location' => $targetLocation,
         'timestamp' => gmdate('Y-m-d H:i:s'),
     ], $recommendationCards);
+    if ($weatherSummary !== null) {
+        $response['weather_summary'] = $weatherSummary;
+    }
     jsonResponse($response);
 
+} catch (ClimaAuthRequestException $error) {
+    assistantJsonError($error->httpStatus, $error->getMessage());
 } catch (Throwable $error) {
-    error_log('Weather Assistant error: ' . $error->getMessage());
+    climaAuthLogFailure('assistant_chat', $error);
     assistantJsonError(500, 'The Weather Assistant encountered an error. Please try again.');
 }
 
@@ -540,111 +613,12 @@ function assistantResolveTrustedWeather(
             'current' => $current,
             'forecast' => $forecast,
             'locationLocalDate' => assistantResolveLocationLocalDate($cachedCurrent),
+            'canonicalCity' => is_string($cachedCurrent['name'] ?? null)
+                ? trim($cachedCurrent['name'])
+                : null,
         ];
     } catch (Throwable $cacheError) {
-        error_log('Assistant weather cache lookup failed: ' . $cacheError->getMessage());
+        climaAuthLogFailure('assistant_weather_cache', $cacheError);
         return ['available' => false];
     }
-}
-
-/**
- * Execute Python conversational engine using proc_open with execution timeout.
- */
-function runPythonAssistantEngine(array $payload, int $timeoutSeconds = 5): array
-{
-    $pythonScript = realpath(__DIR__ . '/../python/assistant_engine.py');
-
-    if (!$pythonScript || !is_file($pythonScript)) {
-        throw new RuntimeException('Assistant engine script was not found.');
-    }
-
-    $inputJson = json_encode($payload, JSON_UNESCAPED_UNICODE);
-    if ($inputJson === false) {
-        throw new RuntimeException('Could not serialize data for assistant engine.');
-    }
-
-    $pythonCommands = ['python3', 'python'];
-    $lastError = '';
-
-    foreach ($pythonCommands as $pythonCommand) {
-        $command = $pythonCommand . ' ' . escapeshellarg($pythonScript);
-        $descriptors = [
-            0 => ['pipe', 'r'],
-            1 => ['pipe', 'w'],
-            2 => ['pipe', 'w'],
-        ];
-
-        $process = @proc_open($command, $descriptors, $pipes);
-
-        if (!is_resource($process)) {
-            $lastError = "Could not initialize {$pythonCommand} process.";
-            continue;
-        }
-
-        // Send input payload
-        fwrite($pipes[0], $inputJson);
-        fclose($pipes[0]);
-
-        // Non-blocking reads with timeout guard to prevent pipe deadlocks
-        stream_set_blocking($pipes[1], false);
-        stream_set_blocking($pipes[2], false);
-
-        $output = '';
-        $errorOutput = '';
-        $startTime = microtime(true);
-        $timedOut = false;
-
-        while (true) {
-            $readPipes = [$pipes[1], $pipes[2]];
-            $writePipes = null;
-            $exceptPipes = null;
-
-            $changed = @stream_select($readPipes, $writePipes, $exceptPipes, 0, 200000);
-
-            if ($changed > 0) {
-                foreach ($readPipes as $pipe) {
-                    if ($pipe === $pipes[1]) {
-                        $chunk = fread($pipes[1], 8192);
-                        if (is_string($chunk)) $output .= $chunk;
-                    } elseif ($pipe === $pipes[2]) {
-                        $chunk = fread($pipes[2], 8192);
-                        if (is_string($chunk)) $errorOutput .= $chunk;
-                    }
-                }
-            }
-
-            $status = proc_get_status($process);
-            if (!$status['running']) {
-                // Read remaining output
-                $output .= stream_get_contents($pipes[1]);
-                $errorOutput .= stream_get_contents($pipes[2]);
-                break;
-            }
-
-            if ((microtime(true) - $startTime) >= $timeoutSeconds) {
-                $timedOut = true;
-                proc_terminate($process);
-                break;
-            }
-        }
-
-        fclose($pipes[1]);
-        fclose($pipes[2]);
-        $exitCode = proc_close($process);
-
-        if ($timedOut) {
-            throw new RuntimeException('Assistant engine execution timed out.');
-        }
-
-        if ($exitCode === 0 && trim((string) $output) !== '') {
-            $decoded = json_decode((string) $output, true);
-            if (json_last_error() === JSON_ERROR_NONE && is_array($decoded)) {
-                return $decoded;
-            }
-        }
-
-        $lastError = trim((string) ($errorOutput ?: $output ?: "Command exited with status {$exitCode}"));
-    }
-
-    throw new RuntimeException('Assistant engine execution failed: ' . $lastError);
 }

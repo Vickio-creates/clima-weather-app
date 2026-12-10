@@ -80,7 +80,7 @@ function profile(location, bio = "") {
     name: "Avery Example",
     email: "avery@example.test",
     location,
-    activity: "Walking",
+    activity: "",
     bio,
     personalTags: [],
     units: "Metric",
@@ -102,6 +102,7 @@ async function run() {
   assert.doesNotMatch(markup, /placeholder="Klaipėda"|data-user-location>Klaipėda/);
 
   const emptyLocation = createPage(profile(""));
+  assert.equal(emptyLocation.fields["#edit-activity"].value, "", "an unselected activity remains unselected during form initialization");
   assert.equal(emptyLocation.fields["#edit-location-city"].value, "");
   assert.equal(emptyLocation.fields["#edit-location-country"].value, "");
   assert.equal(emptyLocation.summaryLocation.textContent, "No primary location set");
@@ -135,6 +136,26 @@ async function run() {
   await submit(validChange);
   assert.equal(validPayload.location, "Vilnius, Lithuania");
   assert.equal(validChange.sessionStorage.activeLocation, originalActiveLocation, "saving the primary location leaves the dashboard's active location untouched");
+
+  const explicitActivity = createPage(profile(""));
+  explicitActivity.fields["#edit-activity"].value = "Walking";
+  let explicitActivityPayload;
+  explicitActivity.context.saveClimaProfile = async (payload) => {
+    explicitActivityPayload = payload;
+    return { ...payload };
+  };
+  await submit(explicitActivity);
+  assert.equal(explicitActivityPayload.activity, "Walking", "a user-selected Walking value is sent explicitly");
+
+  const clearActivity = createPage(profile("", "A saved bio."));
+  clearActivity.fields["#edit-activity"].value = "";
+  let clearedActivityPayload;
+  clearActivity.context.saveClimaProfile = async (payload) => {
+    clearedActivityPayload = payload;
+    return { ...payload };
+  };
+  await submit(clearActivity);
+  assert.equal(clearedActivityPayload.activity, "", "clearing a selected activity persists an empty value");
 
   const populatedLocation = createPage(profile("Berlin, Germany", "Saved bio from the session payload."));
   assert.equal(populatedLocation.fields["#edit-location-city"].value, "Berlin");

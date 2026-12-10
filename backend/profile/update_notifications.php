@@ -5,6 +5,7 @@ declare(strict_types=1);
 // This endpoint saves only the notification controls from profile.html.
 require_once __DIR__ . '/../helpers/response.php';
 require_once __DIR__ . '/../helpers/user.php';
+require_once __DIR__ . '/../helpers/auth_security.php';
 require_once __DIR__ . '/../config/dbconnection.php';
 
 /**
@@ -35,10 +36,10 @@ function notificationTime(array $settings, string $key): string
 }
 
 try {
-    // Accept only authenticated POST requests.
-    requirePost();
+    // Validate origin and the small JSON payload before notification settings change.
+    climaAuthValidateRequestMetadata($_SERVER);
     $userId = requireLoggedInUserId();
-    $data = readJsonBody();
+    $data = climaAuthReadRequestBody();
 
     $allowedGroups = ['channels', 'types', 'quietHours', 'weatherAlertTypes'];
     $unexpectedGroups = array_diff(array_keys($data), $allowedGroups);
@@ -173,7 +174,9 @@ try {
         'message' => 'Notification settings saved.',
         'notifications' => $user['notifications'],
     ]);
+} catch (ClimaAuthRequestException $error) {
+    jsonResponse(['error' => $error->getMessage()], $error->httpStatus);
 } catch (Throwable $error) {
-    error_log('Could not save notification settings: ' . $error->getMessage());
+    climaAuthLogFailure('notification_settings', $error);
     jsonResponse(['error' => 'Could not save notification settings. Please try again.'], 500);
 }

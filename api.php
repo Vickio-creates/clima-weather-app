@@ -487,6 +487,58 @@ function apiWeatherDataFromCacheOrProvider(
     }
 }
 
+/**
+ * Retrieve current conditions through the same validated cache and provider
+ * path used by this endpoint. Alert evaluation calls this only after a cache
+ * miss, so browser measurements never become the authoritative source.
+ */
+function apiLoadCurrentWeatherForQuery(
+    PDO $pdo,
+    string $weatherQuery,
+    string $requestedCity,
+    ?callable $onCacheMiss = null
+): array {
+    $configPath = __DIR__ . '/config.php';
+    if (!is_file($configPath)) {
+        throw new ApiEndpointException(503, 'Weather service is not configured.');
+    }
+    require_once $configPath;
+    if (!defined('OPENWEATHER_API_KEY') || OPENWEATHER_API_KEY === '' || OPENWEATHER_API_KEY === 'your_api_key_here') {
+        throw new ApiEndpointException(503, 'Weather service is not configured.');
+    }
+
+    $cacheParameters = ['weather_query' => $weatherQuery, 'units' => 'metric'];
+    $cacheKey = climaBuildWeatherCacheKey('current_weather', $cacheParameters);
+    $cachedData = climaWeatherCacheGet($pdo, $cacheKey);
+    if ($cachedData !== null) {
+        return apiValidateCurrentWeatherData($cachedData, $requestedCity);
+    }
+
+    if ($onCacheMiss !== null) {
+        $onCacheMiss();
+    }
+
+    $url = 'https://api.openweathermap.org/data/2.5/weather?'
+        . $weatherQuery . '&appid=' . urlencode(OPENWEATHER_API_KEY) . '&units=metric';
+
+    return apiWeatherDataFromCacheOrProvider(
+        $pdo,
+        'current_weather',
+        $cacheKey,
+        static function () use ($url): array {
+            return validateOpenWeatherStatus(requestOpenWeather($url));
+        },
+        static function (array $data) use ($requestedCity): array {
+            return apiValidateCurrentWeatherData($data, $requestedCity);
+        }
+    );
+}
+
+// The alert endpoint loads these functions as a library, without running the public API request handler.
+if (defined('CLIMA_API_LIBRARY_MODE') && CLIMA_API_LIBRARY_MODE === true) {
+    return;
+}
+
 $configPath = __DIR__ . '/config.php';
 
 if (!file_exists($configPath)) {
@@ -555,10 +607,8 @@ try {
     apiJsonError(503, "Weather protection is temporarily unavailable.");
 }
 
-// Keep the API credential in the upstream URL only; it is never part of a cache key.
-$apiKey = OPENWEATHER_API_KEY;
-$currentUrl = "https://api.openweathermap.org/data/2.5/weather?" . $weatherQuery . "&appid=" . urlencode($apiKey) . "&units=metric";
-$forecastUrl = "https://api.openweathermap.org/data/2.5/forecast?" . $weatherQuery . "&appid=" . urlencode($apiKey) . "&units=metric";
+// The API key remains confined to provider requests and is never part of a cache key.
+$forecastUrl = "https://api.openweathermap.org/data/2.5/forecast?" . $weatherQuery . "&appid=" . urlencode(OPENWEATHER_API_KEY) . "&units=metric";
 
 // The HMAC key hides city and coordinate values in the database. The shared
 // request parameters keep equivalent provider requests in the same cache entry.
@@ -568,20 +618,9 @@ $cacheParameters = [
 ];
 
 try {
-    $currentCacheKey = climaBuildWeatherCacheKey('current_weather', $cacheParameters);
     $forecastCacheKey = climaBuildWeatherCacheKey('forecast', $cacheParameters);
 
-    $currentData = apiWeatherDataFromCacheOrProvider(
-        $protectionPdo,
-        'current_weather',
-        $currentCacheKey,
-        static function () use ($currentUrl): array {
-            return validateOpenWeatherStatus(requestOpenWeather($currentUrl));
-        },
-        static function (array $data) use ($city): array {
-            return apiValidateCurrentWeatherData($data, $city);
-        }
-    );
+    $currentData = apiLoadCurrentWeatherForQuery($protectionPdo, $weatherQuery, $city);
 
     $forecastItems = apiWeatherDataFromCacheOrProvider(
         $protectionPdo,
@@ -616,12 +655,15 @@ $currentCity = $currentData["name"] ?? $city;
 $timezoneOffsetValue = apiOptionalNumericValue($currentData, "timezone", null);
 $timezoneOffset = $timezoneOffsetValue === null ? null : (int) $timezoneOffsetValue;
 
-$forecast = buildDailyForecast($forecastItems);
 $hourly = buildHourlyForecast($forecastItems);
 $dailyForecast = apiBuildLocalDailyForecast($forecastItems, $timezoneOffset);
+$forecast = climaBuildLegacyDailyForecast($dailyForecast);
+$localDate = $timezoneOffset === null
+    ? null
+    : gmdate('Y-m-d', time() + $timezoneOffset);
 $todayGlance = $timezoneOffset === null
     ? []
-    : buildTodayGlance($forecastItems, $timezoneOffset);
+    : climaBuildTodayGlance($forecastItems, $timezoneOffset);
 
 // Both forecast probability fields use percentage values from 0 to 100; null means unreported.
 
@@ -644,6 +686,7 @@ $responsePayload = [
     "sunrise" => apiOptionalNumericValue($currentSystem, "sunrise", null),
     "sunset" => apiOptionalNumericValue($currentSystem, "sunset", null),
     "timezoneOffset" => $timezoneOffset,
+    "localDate" => $localDate,
     "todayGlance" => $todayGlance,
     "forecast" => $forecast,
     "hourly" => $hourly,
@@ -657,58 +700,6 @@ if ($encodedResponse === false) {
 }
 
 echo $encodedResponse;
-
-function buildDailyForecast(array $items): array
-{
-    $daily = [];
-
-    foreach ($items as $item) {
-        if (!isset($item["dt_txt"])) {
-            continue;
-        }
-
-        $date = substr($item["dt_txt"], 0, 10);
-        $hour = substr($item["dt_txt"], 11, 8);
-
-        if (!isset($daily[$date])) {
-            $daily[$date] = [
-                "date" => $date,
-                "temp" => round($item["main"]["temp"] ?? 0),
-                "highTemp" => round($item["main"]["temp_max"] ?? 0),
-                "lowTemp" => round($item["main"]["temp_min"] ?? 0),
-                "condition" => $item["weather"][0]["main"] ?? "Unknown",
-                "description" => $item["weather"][0]["description"] ?? "Unknown",
-                "priority" => 99
-            ];
-        }
-
-        /*
-          Prefer forecast around 12:00 because it represents daytime better.
-          If 12:00 is not available for that day, keep the first available value.
-        */
-        $priority = abs((int) substr($hour, 0, 2) - 12);
-
-        if ($priority < $daily[$date]["priority"]) {
-            $daily[$date] = [
-                "date" => $date,
-                "temp" => round($item["main"]["temp"] ?? 0),
-                "highTemp" => round($item["main"]["temp_max"] ?? 0),
-                "lowTemp" => round($item["main"]["temp_min"] ?? 0),
-                "condition" => $item["weather"][0]["main"] ?? "Unknown",
-                "description" => $item["weather"][0]["description"] ?? "Unknown",
-                "priority" => $priority
-            ];
-        }
-    }
-
-    $result = array_values($daily);
-
-    foreach ($result as &$day) {
-        unset($day["priority"]);
-    }
-
-    return array_slice($result, 0, 7);
-}
 
 function buildHourlyForecast(array $items): array
 {
@@ -790,73 +781,4 @@ function getCountryName(string $code): string
     ];
 
     return $countries[$code] ?? $code;
-}
-function buildTodayGlance(array $items, int $timezoneOffset): array
-{
-    $today = gmdate('Y-m-d', time() + $timezoneOffset);
-    $currentHour = (int) gmdate('G', time() + $timezoneOffset);
-
-    $periods = [
-        ['period' => 'Morning', 'start' => 6, 'end' => 12, 'target' => 9],
-        ['period' => 'Afternoon', 'start' => 12, 'end' => 18, 'target' => 15],
-        ['period' => 'Evening', 'start' => 18, 'end' => 21, 'target' => 19.5],
-        ['period' => 'Night', 'start' => 21, 'end' => 24, 'target' => 22.5],
-    ];
-
-    $result = [];
-
-    foreach ($periods as $period) {
-        $bestItem = null;
-        $bestDistance = INF;
-
-        foreach ($items as $item) {
-            $timestamp = (int) ($item['dt'] ?? 0);
-
-            if ($timestamp <= 0 || !isset($item['main']['temp'])) {
-                continue;
-            }
-
-            $localTimestamp = $timestamp + $timezoneOffset;
-            $forecastDate = gmdate('Y-m-d', $localTimestamp);
-            $hour = (int) gmdate('G', $localTimestamp);
-            $minute = (int) gmdate('i', $localTimestamp);
-            $forecastHour = $hour + ($minute / 60);
-            $targetHour = $period['target'];
-
-            if ($forecastDate === $today) {
-                if ($forecastHour < $period['start'] || $forecastHour >= $period['end']) {
-                    continue;
-                }
-            } elseif (
-                $period['period'] === 'Night'
-                && $currentHour >= 21
-                && $forecastDate === gmdate('Y-m-d', time() + $timezoneOffset + 86400)
-                && $hour < 6
-            ) {
-                // After 9 PM, early tomorrow morning is part of tonight.
-                $forecastHour += 24;
-                $targetHour = 27;
-            } else {
-                continue;
-            }
-
-            $distance = abs($forecastHour - $targetHour);
-
-            if ($distance < $bestDistance) {
-                $bestItem = $item;
-                $bestDistance = $distance;
-            }
-        }
-
-        $result[] = [
-            'period' => $period['period'],
-            'temperature' => $bestItem === null
-                ? null
-                : round((float) $bestItem['main']['temp']),
-            'condition' => $bestItem['weather'][0]['main'] ?? null,
-            'description' => $bestItem['weather'][0]['description'] ?? null,
-        ];
-    }
-
-    return $result;
 }

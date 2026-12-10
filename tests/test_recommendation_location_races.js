@@ -24,12 +24,13 @@ const document = {
 };
 const sessionValues = new Map([
   ["climaActiveLocation", JSON.stringify({ city: "Paris", country: "France" })],
+  ["climaActiveLocationUserId", "8"],
 ]);
 const sessionStorage = {
   getItem(key) { return sessionValues.has(key) ? sessionValues.get(key) : null; },
   setItem(key, value) { sessionValues.set(key, String(value)); },
 };
-let profile = { location: "Klaipėda, Lithuania" };
+let profile = { id: 8, location: "Klaipėda, Lithuania" };
 const fetchCalls = [];
 const pendingWeather = [];
 const pendingRecommendations = [];

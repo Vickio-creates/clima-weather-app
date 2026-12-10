@@ -6,6 +6,7 @@ let dashboardRecommendationRequestId = 0;
 let dashboardWeatherRequestId = 0;
 let dashboardAlertRequestId = 0;
 let dashboardAlertWeatherRequestId = null;
+let dashboardAlertLocationRequestKey = null;
 let dashboardAuthenticatedUser = null;
 let assistantNavigationStarted = false;
 
@@ -425,7 +426,12 @@ function persistDashboardActiveLocation(location, resolved = {}) {
   if (!stored) return;
 
   try {
-    sessionStorage.setItem("climaActiveLocation", JSON.stringify(stored));
+    if (!window.ClimaLocation.storeActiveLocation(
+      location,
+      dashboardAuthenticatedUser,
+      sessionStorage,
+      resolved,
+    )) return;
     if (typeof window.dispatchEvent === "function" && typeof Event === "function") {
       window.dispatchEvent(new Event("clima:active-location-changed"));
     }
@@ -446,13 +452,21 @@ async function requestAndRenderWeather(
   try {
     const data = await fetchWeather(url);
     if (requestId !== dashboardWeatherRequestId) return null;
+    if (
+      settings.location?.requestKey &&
+      window.ClimaLocation.resolve(dashboardAuthenticatedUser).requestKey !== settings.location.requestKey
+    ) return null;
 
     renderWeather(data, settings);
-    // Alert evaluation reuses this validated weather response instead of fetching weather again.
-    void evaluateDashboardAlerts(data, requestId);
+    // The alert endpoint resolves measurements from the same location's server cache.
+    void evaluateDashboardAlerts(requestId, settings.location?.requestKey || null);
     return data;
   } catch (error) {
     if (requestId !== dashboardWeatherRequestId) return null;
+    if (
+      settings.location?.requestKey &&
+      window.ClimaLocation.resolve(dashboardAuthenticatedUser).requestKey !== settings.location.requestKey
+    ) return null;
 
     console.log("Error fetching the data:", error);
     setDashboardWeatherUnavailable(
@@ -469,6 +483,7 @@ async function requestAndRenderWeather(
 
 function setDashboardWeatherLoading(locationLabel, country = "") {
   dashboardAlertRequestId += 1;
+  dashboardAlertLocationRequestKey = null;
   setDashboardAlertBadge(0, false);
   setDashboardAlertCard(
     "Checking current weather",
@@ -516,8 +531,8 @@ function setDashboardWeatherUnavailable(locationLabel, message, country = "") {
   );
 }
 
-/** Evaluate the alert rules against the weather response already used by the Dashboard. */
-async function evaluateDashboardAlerts(weatherData, weatherRequestId) {
+/** Evaluate alerts using the location identity for the weather currently displayed. */
+async function evaluateDashboardAlerts(weatherRequestId, locationRequestKey = null) {
   if (
     weatherRequestId !== dashboardWeatherRequestId ||
     dashboardAlertWeatherRequestId === weatherRequestId
@@ -525,8 +540,14 @@ async function evaluateDashboardAlerts(weatherData, weatherRequestId) {
     return;
   }
 
+  if (
+    !locationRequestKey ||
+    window.ClimaLocation.resolve(dashboardAuthenticatedUser).requestKey !== locationRequestKey
+  ) return;
+
   dashboardAlertWeatherRequestId = weatherRequestId;
   const alertRequestId = ++dashboardAlertRequestId;
+  dashboardAlertLocationRequestKey = locationRequestKey;
   setDashboardAlertBadge(0, false);
   setDashboardAlertCard(
     "Checking current advisories",
@@ -536,6 +557,13 @@ async function evaluateDashboardAlerts(weatherData, weatherRequestId) {
   );
 
   try {
+    const location = window.ClimaLocation.resolve(dashboardAuthenticatedUser);
+    const locationRequest = window.ClimaLocation.recommendationPayload(location);
+    if (!locationRequest || location.requestKey !== locationRequestKey) {
+      setDashboardAlertUnavailable("Select a valid location to check current advisories.");
+      return;
+    }
+
     const response = await fetch("backend/alerts/generate.php", {
       method: "POST",
       credentials: "include",
@@ -543,7 +571,8 @@ async function evaluateDashboardAlerts(weatherData, weatherRequestId) {
         Accept: "application/json",
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ weather: extractDashboardAlertWeather(weatherData) }),
+      // The endpoint reads trusted weather for this identity from the shared server pipeline.
+      body: JSON.stringify(locationRequest),
     });
 
     if (!isCurrentDashboardAlertRequest(alertRequestId, weatherRequestId)) return;
@@ -568,18 +597,6 @@ async function evaluateDashboardAlerts(weatherData, weatherRequestId) {
       if (card) card.setAttribute("aria-busy", "false");
     }
   }
-}
-
-function extractDashboardAlertWeather(data) {
-  return {
-    available: true,
-    temperature: isDashboardWeatherNumber(data.temperature) ? data.temperature : null,
-    windSpeed: isDashboardWeatherNumber(data.windSpeed) ? data.windSpeed : null,
-    condition:
-      typeof data.condition === "string" && data.condition.length <= 100
-        ? data.condition
-        : null,
-  };
 }
 
 function isDashboardWeatherNumber(value) {
@@ -613,7 +630,9 @@ function isValidDashboardAdvisory(advisory) {
 
 function isCurrentDashboardAlertRequest(alertRequestId, weatherRequestId) {
   return alertRequestId === dashboardAlertRequestId &&
-    weatherRequestId === dashboardWeatherRequestId;
+    weatherRequestId === dashboardWeatherRequestId &&
+    dashboardAlertLocationRequestKey !== null &&
+    window.ClimaLocation.resolve(dashboardAuthenticatedUser).requestKey === dashboardAlertLocationRequestKey;
 }
 
 function renderDashboardAlertEvaluation(evaluation) {
@@ -621,8 +640,8 @@ function renderDashboardAlertEvaluation(evaluation) {
   if (evaluation.evaluationStatus === "disabled") {
     setDashboardAlertBadge(0, false);
     setDashboardAlertCard(
-      "Weather alerts are turned off",
-      "Enable weather alerts in your Profile to receive Clima advisories.",
+      "Weather alerts disabled",
+      "Enable weather alerts in Profile.",
       "bell-off",
       false,
     );
@@ -1078,6 +1097,13 @@ function updateRightPanel(data) {
 
     dayName.textContent = formatDayName(day.date);
     dayTemp.textContent = formatWeatherTemperature(day.temp);
+    dayTemp.title = "Representative temperature from a local three-hour forecast interval";
+    dayTemp.setAttribute(
+      "aria-label",
+      day.temp === null || day.temp === undefined
+        ? "Representative forecast temperature unavailable"
+        : `Representative forecast temperature: ${formatWeatherTemperature(day.temp)}`,
+    );
 
     if (dayIcon) {
       const condition = typeof day.condition === "string" ? day.condition : "";
@@ -1261,6 +1287,9 @@ function displayDate() {
 }
 
 function saveToLocalStorage(city, country, temperature, condition, location) {
+  const storageKey = getRecentSearchStorageKey();
+  if (!storageKey) return;
+
   const searches = getSavedSearches();
   const newSearch = {
     city: typeof city === "string" ? city : "",
@@ -1288,7 +1317,7 @@ function saveToLocalStorage(city, country, temperature, condition, location) {
   filtered.unshift(newSearch);
   filtered.splice(RECENT_SEARCH_LIMIT);
 
-  localStorage.setItem("recentSearches", JSON.stringify(filtered));
+  localStorage.setItem(storageKey, JSON.stringify(filtered));
 }
 
 function loadRecentSearches() {
@@ -1316,7 +1345,10 @@ function refreshRecentSearches() {
 }
 
 function getSavedSearches() {
-  const saved = localStorage.getItem("recentSearches");
+  const storageKey = getRecentSearchStorageKey();
+  if (!storageKey) return [];
+
+  const saved = localStorage.getItem(storageKey);
 
   if (!saved) return [];
 
@@ -1336,6 +1368,17 @@ function getSavedSearches() {
   } catch (error) {
     return [];
   }
+}
+
+function getRecentSearchStorageKey() {
+  const userId = dashboardAuthenticatedUser?.id;
+  if (typeof userId === "number" && Number.isSafeInteger(userId) && userId > 0) {
+    return `climaRecentSearches:${userId}`;
+  }
+  if (typeof userId === "string" && /^[1-9]\d*$/.test(userId) && Number.isSafeInteger(Number(userId))) {
+    return `climaRecentSearches:${Number(userId)}`;
+  }
+  return null;
 }
 
 function formatCondition(condition) {
@@ -1552,48 +1595,50 @@ async function loadPersonalizedDashboardGuidance(weatherData, locationRequest, r
     const recommendations = result.recommendations || {};
     const cards = recommendations.cards || {};
     const condition =
-      typeof weatherData.condition === "string" && weatherData.condition.trim()
-        ? weatherData.condition.trim()
-        : typeof weatherData.description === "string"
-          ? weatherData.description.trim()
+      typeof weatherData.description === "string" && weatherData.description.trim()
+        ? weatherData.description.trim()
+        : typeof weatherData.condition === "string"
+          ? weatherData.condition.trim()
           : "";
-    const conditionText = condition ? formatCondition(condition) : "Condition unavailable";
-    const feelsLike = getFiniteWeatherNumber(weatherData.feelsLike);
+    const clothingSummary = dashboardRecommendationSentence(cards.clothing, "clothing");
+    const rainSummary = dashboardRecommendationSentence(cards.rain, "rain");
+    const outdoorSummary = dashboardRecommendationSentence(cards.outdoor, "outdoor");
 
-    setText(
-      "#wear-recommendation",
-      cards.clothing?.title || "Guidance unavailable.",
-    );
-    setText(
-      "#umbrella-recommendation",
-      cards.rain?.title || "Guidance unavailable.",
-    );
-    setText(
-      "#outdoor-recommendation",
-      cards.outdoor?.title || "Guidance unavailable.",
-    );
+    setText("#wear-recommendation", clothingSummary);
+    setText("#umbrella-recommendation", rainSummary);
+    setText("#outdoor-recommendation", outdoorSummary);
 
-    const nowDescription = [
-      conditionText,
-      formatWeatherTemperature(weatherData.temperature),
-      feelsLike === null ? "Feels like --" : `feels like ${feelsLike}°C`,
-    ].join(", ");
+    // The Dashboard keeps one sentence per topic; detailed evidence remains on the full recommendation pages.
+    const temperature = getFiniteWeatherNumber(weatherData.temperature);
+    const conditionText = condition ? formatCondition(condition).toLowerCase() : "";
+    let nowDescription = "Current weather information is unavailable.";
+    if (conditionText && temperature !== null) {
+      nowDescription = `Current conditions are ${conditionText}, with a temperature of ${formatWeatherTemperature(temperature)}.`;
+    } else if (conditionText) {
+      nowDescription = `Current conditions are ${conditionText}.`;
+    } else if (temperature !== null) {
+      nowDescription = `It is ${formatWeatherTemperature(temperature)} right now.`;
+    }
     const items = [
       {
         label: "Now",
         text: nowDescription,
       },
-      { label: "Wear", text: cards.clothing?.detail || cards.clothing?.title || "Guidance unavailable." },
-      { label: "Rain", text: cards.rain?.detail || cards.rain?.title || "Guidance unavailable." },
-      { label: "Plan", text: cards.outdoor?.detail || cards.outdoor?.title || "Guidance unavailable." },
+      { label: "Wear", text: clothingSummary },
+      { label: "Rain", text: rainSummary },
+      { label: "Plan", text: outdoorSummary },
     ];
 
     aiList.replaceChildren();
     items.forEach((item) => {
       const listItem = document.createElement("li");
       const label = document.createElement("span");
+      const summary = document.createElement("span");
+      label.className = "ai-list-label";
+      summary.className = "ai-list-summary";
       label.textContent = item.label;
-      listItem.append(label, ` ${item.text}`);
+      summary.textContent = item.text;
+      listItem.append(label, summary);
       aiList.appendChild(listItem);
     });
   } catch (error) {
@@ -1606,6 +1651,35 @@ async function loadPersonalizedDashboardGuidance(weatherData, locationRequest, r
     console.error("Could not load personalized dashboard guidance:", error);
     setDashboardRecommendationsUnavailable("Recommendations are temporarily unavailable. Please try again.");
   }
+}
+
+function dashboardRecommendationSentence(card, category) {
+  const unavailableSentences = {
+    clothing: "Clothing guidance is unavailable today.",
+    rain: "Rain information is unavailable today.",
+    outdoor: "Outdoor forecast guidance is unavailable today.",
+  };
+  const fallback = unavailableSentences[category] || "Weather guidance is unavailable today.";
+  const title = card && typeof card.title === "string" ? card.title.trim() : "";
+  const normalizedTitle = title.toLowerCase();
+  const conciseRainSentences = {
+    "no rain indicated": "The forecast does not currently indicate rain.",
+    "low rain likelihood": "Rain looks unlikely, though the forecast can change.",
+    "rain forecast information conflicts": "The rain forecast is unclear, so check again later.",
+  };
+
+  // Keep unavailable states honest and use the rule-produced detail when it contains useful advice.
+  if (!title || /unavailable/i.test(title)) return fallback;
+  if (category === "rain" && conciseRainSentences[normalizedTitle]) {
+    return conciseRainSentences[normalizedTitle];
+  }
+
+  const detail = card && typeof card.detail === "string" ? card.detail.trim() : "";
+  if (!detail) return `${title.replace(/[.!?]+$/, "")}.`;
+
+  const sentenceEnd = detail.search(/[.!?](?:\s|$)/);
+  const firstSentence = sentenceEnd >= 0 ? detail.slice(0, sentenceEnd + 1) : detail;
+  return firstSentence.length <= 180 ? firstSentence : `${title.replace(/[.!?]+$/, "")}.`;
 }
 
 function setDashboardRecommendationsLoading(invalidatePending = false) {

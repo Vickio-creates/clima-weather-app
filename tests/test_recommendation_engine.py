@@ -7,6 +7,7 @@ from backend.python.recommendation_engine import (
     generate_recommendations,
     get_clothing_advice,
     get_rain_advice,
+    get_outdoor_advice,
     is_rain_probability_significant,
     is_valid_precipitation_probability,
     is_valid_rain_amount,
@@ -14,6 +15,35 @@ from backend.python.recommendation_engine import (
 
 
 class TestRainRecommendation(unittest.TestCase):
+    def test_assistant_profile_metadata_is_opt_in_and_reflects_the_selected_rule(self):
+        public_result = get_clothing_advice(5, "Clouds", ["Warm Clothing"])
+        personalized_result = get_clothing_advice(
+            5, "Clouds", ["Warm Clothing"], include_profile_metadata=True
+        )
+        general_result = get_clothing_advice(
+            5, "Clouds", [], include_profile_metadata=True
+        )
+
+        self.assertNotIn("profile_influenced", public_result)
+        self.assertTrue(personalized_result["profile_influenced"])
+        self.assertFalse(general_result["profile_influenced"])
+        self.assertEqual(public_result["title"], personalized_result["title"])
+        self.assertEqual(public_result["detail"], personalized_result["detail"])
+
+    def test_assistant_rain_profile_metadata_does_not_change_existing_decisions(self):
+        public_result = get_rain_advice("Rain", [], ["Rain Alerts"])
+        personalized_result = get_rain_advice(
+            "Rain", [], ["Rain Alerts"], include_profile_metadata=True
+        )
+        no_profile_result = get_rain_advice(
+            "Rain", [], [], include_profile_metadata=True
+        )
+
+        self.assertNotIn("profile_influenced", public_result)
+        self.assertTrue(personalized_result["profile_influenced"])
+        self.assertFalse(no_profile_result["profile_influenced"])
+        self.assertEqual(public_result["title"], personalized_result["title"])
+
     def test_rain_amount_validator_rejects_missing_malformed_and_negative_values(self):
         self.assertTrue(is_valid_rain_amount(0))
         for value in (None, "0", True, math.nan, math.inf, -math.inf, -0.1):
@@ -38,7 +68,7 @@ class TestRainRecommendation(unittest.TestCase):
 
     def test_existing_profile_rain_focus_is_used_for_forecast_precaution(self):
         advice = get_rain_advice(
-            "Clouds", [], ["Rain Alerts"], precipitation_probability=43, is_forecast=True
+            "light rain", [], ["Rain Alerts"], precipitation_probability=43, is_forecast=True
         )
 
         self.assertEqual(advice["title"], "Rain focus active")
@@ -80,21 +110,22 @@ class TestRainRecommendation(unittest.TestCase):
 class TestClothingRecommendation(unittest.TestCase):
     def test_existing_temperature_bands_produce_specific_neutral_items(self):
         cases = (
-            (0, "Heavy coat and layers", "a heavy coat"),
-            (1, "Warm jacket", "a warm jacket"),
-            (10, "Warm jacket", "a warm jacket"),
-            (11, "Light layers", "a light jacket or cardigan"),
-            (20, "Light layers", "a light jacket or cardigan"),
-            (21, "T-shirt or light outfit", "a T-shirt or other light top"),
-            (28, "T-shirt or light outfit", "a T-shirt or other light top"),
-            (29, "Light breathable clothing", "a breathable, lightweight top"),
+            (0, "Heavy coat and layers", "a heavy coat", "heavy_coat"),
+            (1, "Warm jacket", "a warm jacket", "warm_jacket"),
+            (10, "Warm jacket", "a warm jacket", "warm_jacket"),
+            (11, "Light layers", "a light jacket or cardigan", "light_jacket"),
+            (20, "Light layers", "a light jacket or cardigan", "light_jacket"),
+            (21, "T-shirt or light outfit", "a T-shirt or other light top", "t_shirt"),
+            (28, "T-shirt or light outfit", "a T-shirt or other light top", "t_shirt"),
+            (29, "Light breathable clothing", "a breathable, lightweight top", "breathable_top"),
         )
 
-        for temperature, expected_title, expected_label in cases:
+        for temperature, expected_title, expected_label, expected_visual_id in cases:
             with self.subTest(temperature=temperature):
                 advice = get_clothing_advice(temperature, "Clouds", [], [])
                 self.assertEqual(advice["title"], expected_title)
-                self.assertIn(expected_label, [item["label"] for item in advice["items"]])
+                selected_item = next(item for item in advice["items"] if item["label"] == expected_label)
+                self.assertEqual(selected_item["visual_id"], expected_visual_id)
 
     def test_sensitivities_and_clothing_preferences_keep_existing_priority(self):
         cold_sensitive = get_clothing_advice(
@@ -116,7 +147,7 @@ class TestClothingRecommendation(unittest.TestCase):
 
         self.assertEqual(advice["title"], "Waterproof outfit")
         self.assertEqual(advice["items"], [
-            {"category": "outerwear", "label": "a waterproof jacket or coat"}
+            {"category": "outerwear", "label": "a waterproof jacket or coat", "visual_id": "waterproof_outerwear"}
         ])
         self.assertFalse(any(item["category"] == "rain_protection" for item in advice["items"]))
 
@@ -129,7 +160,26 @@ class TestClothingRecommendation(unittest.TestCase):
         self.assertIn("extra layer", advice["detail"].lower())
         self.assertIn("cold sensitivity", advice["reason"].lower())
         self.assertTrue(advice["items"])
-        self.assertTrue(all(set(item) == {"category", "label"} for item in advice["items"]))
+        self.assertTrue(all(set(item) == {"category", "label", "visual_id"} for item in advice["items"]))
+
+    def test_rain_visual_items_follow_only_existing_protection_recommendations(self):
+        umbrella = get_rain_advice(
+            "Rain", [], ["Rain Alerts"], is_forecast=True,
+            precipitation_probability=70, rain_amount=1.2,
+        )
+        waterproof = get_rain_advice(
+            "Rain", ["Waterproof"], [], is_forecast=True,
+            precipitation_probability=70, rain_amount=1.2,
+        )
+        unavailable = get_rain_advice(
+            "Mist", [], [], is_forecast=True, precipitation_probability=0,
+        )
+
+        self.assertEqual(umbrella["items"], [
+            {"category": "accessory", "label": "an umbrella", "visual_id": "umbrella"}
+        ])
+        self.assertEqual(waterproof["items"][0]["visual_id"], "waterproof_outerwear")
+        self.assertNotIn("items", unavailable)
 
     def test_recommendation_payload_keeps_existing_card_shape_with_additive_items(self):
         result = generate_recommendations({
@@ -148,12 +198,13 @@ class TestClothingRecommendation(unittest.TestCase):
         self.assertIn("cards", result)
         self.assertIn("rain", result["cards"])
         self.assertIn("outdoor", result["cards"])
+        self.assertTrue(all(item.get("visual_id") for item in clothing["items"]))
         self.assertNotIn("is recommended is recommended", result["assistant"].lower())
         self.assertNotIn("rain preparation:", result["assistant"].lower())
 
 
 class TestMissingRecommendationWeatherData(unittest.TestCase):
-    def generate(self, weather, preferences=None):
+    def generate(self, weather, preferences=None, activity=""):
         weather = dict(weather)
         weather.setdefault("localDate", "2026-12-04")
         daily = weather.get("dailyForecast")
@@ -164,8 +215,48 @@ class TestMissingRecommendationWeatherData(unittest.TestCase):
             ]
         return generate_recommendations({
             "weather": weather,
-            "user": {"preferences": preferences or {}},
+            "user": {"activity": activity, "preferences": preferences or {}},
         })
+
+    def test_unselected_activity_does_not_create_walking_context(self):
+        result = self.generate({
+            "temperature": 18,
+            "humidity": 50,
+            "windSpeed": 3,
+            "condition": "Clouds",
+            "dailyForecast": [{
+                "condition": "Clouds",
+                "precipitationProbability": 0,
+                "rainAmount": 0,
+            }],
+        })
+
+        self.assertEqual(result["cards"]["outdoor"]["title"], "Normal daily conditions")
+        self.assertIn("No selected lifestyle category or main daily activity", result["cards"]["outdoor"]["profileReason"])
+        self.assertNotIn("walking", result["cards"]["outdoor"]["profileReason"].lower())
+
+    def test_traveler_lifestyle_contributes_without_inventing_main_activity(self):
+        result = self.generate({
+            "temperature": 18,
+            "humidity": 50,
+            "windSpeed": 3,
+            "condition": "Clouds",
+            "dailyForecast": [{
+                "condition": "Clouds",
+                "precipitationProbability": 0,
+                "rainAmount": 0,
+            }],
+        }, {"activities": ["Traveler"]}, activity="")
+
+        self.assertEqual(result["cards"]["outdoor"]["title"], "Good for outdoor plans")
+        self.assertIn("Traveler lifestyle", result["cards"]["outdoor"]["profileReason"])
+        self.assertNotIn("walking", result["cards"]["outdoor"]["profileReason"].lower())
+
+    def test_explicit_walking_activity_remains_a_supported_outdoor_context(self):
+        advice = get_outdoor_advice(18, "Clouds", 3, 50, [], "Walking")
+
+        self.assertEqual(advice["title"], "Good for outdoor plans")
+        self.assertIn("walking as your main daily activity", advice["profileReason"])
 
     def test_complete_data_keeps_personalized_temperature_rules(self):
         result = self.generate(
@@ -214,7 +305,7 @@ class TestMissingRecommendationWeatherData(unittest.TestCase):
             "feelsLike": 30,
             "windSpeed": 3,
             "condition": "Clear",
-            "dailyForecast": [{"condition": "Clear", "precipitationProbability": 50}],
+            "dailyForecast": [{"condition": "light rain", "precipitationProbability": 50}],
         }, {"weatherFocus": ["Air Quality Alerts"]})
 
         self.assertEqual(result["cards"]["outdoor"]["title"], "Outdoor guidance unavailable")
@@ -227,7 +318,7 @@ class TestMissingRecommendationWeatherData(unittest.TestCase):
             "temperature": 18,
             "humidity": 50,
             "condition": "Clouds",
-            "dailyForecast": [{"condition": "Clouds", "precipitationProbability": 50}],
+            "dailyForecast": [{"condition": "light rain", "precipitationProbability": 50}],
         })
 
         self.assertEqual(result["cards"]["outdoor"]["title"], "Outdoor guidance unavailable")
@@ -259,10 +350,25 @@ class TestMissingRecommendationWeatherData(unittest.TestCase):
         self.assertNotIn("no rain indicated", result["cards"]["rain"]["detail"].lower())
         self.assertNotIn("umbrella not needed", result["cards"]["rain"]["title"].lower())
 
-    def test_high_precipitation_probability_remains_forecast_guidance_not_a_guarantee(self):
+    def test_generic_high_precipitation_probability_does_not_create_rain_advice(self):
         result = self.generate({
             "condition": "Clouds",
             "dailyForecast": [{"condition": "Clouds", "precipitationProbability": 100}],
+        })
+
+        self.assertEqual(result["cards"]["rain"]["title"], "Rain-specific information unavailable")
+        self.assertEqual(
+            result["cards"]["rain"]["detail"],
+            "The highest reported precipitation chance across the available three-hour forecast intervals is 100%, but the forecast does not specifically identify rain.",
+        )
+        self.assertEqual(result["cards"]["rain"]["detail"].count("precipitation chance"), 1)
+        self.assertEqual(result["cards"]["rain"]["detail"].count("identify rain"), 1)
+        self.assertNotIn("will rain", result["cards"]["rain"]["detail"].lower())
+
+    def test_rain_condition_with_high_probability_keeps_cautious_umbrella_guidance(self):
+        result = self.generate({
+            "condition": "Clouds",
+            "dailyForecast": [{"condition": "light rain", "precipitationProbability": 100}],
         })
 
         self.assertEqual(result["cards"]["rain"]["title"], "Rain precaution")
@@ -494,7 +600,7 @@ class TestMissingRecommendationWeatherData(unittest.TestCase):
 
         self.assertEqual(result["cards"]["rain"]["title"], "Rain information unavailable")
         self.assertEqual(result["cards"]["outdoor"]["title"], "Outdoor forecast information unavailable")
-        self.assertIn("not include enough rain information", result["cards"]["rain"]["detail"])
+        self.assertIn("does not include rain-specific evidence", result["cards"]["rain"]["detail"])
 
     def test_current_rain_and_zero_same_day_forecast_are_described_as_different_times(self):
         result = self.generate({
@@ -509,10 +615,77 @@ class TestMissingRecommendationWeatherData(unittest.TestCase):
             }],
         })
 
-        self.assertEqual(result["cards"]["rain"]["title"], "No rain indicated")
+        self.assertEqual(
+            result["cards"]["rain"]["title"],
+            "Rain observed now; no rain indicated in the forecast",
+        )
+        self.assertIn("rain is being observed now", result["cards"]["rain"]["detail"].lower())
+        self.assertIn("0%", result["cards"]["rain"]["detail"])
         self.assertEqual(result["cards"]["outdoor"]["title"], "Precipitation observed now; forecast is drier")
         self.assertIn("observed now", result["cards"]["outdoor"]["detail"])
         self.assertIn("0%", result["cards"]["outdoor"]["detail"])
+
+    def test_current_rain_with_missing_same_day_forecast_keeps_both_facts_clear(self):
+        result = self.generate({
+            "temperature": 7,
+            "humidity": 96,
+            "windSpeed": 2.1,
+            "condition": "Rain",
+            "dailyForecast": [{"condition": "Clouds"}],
+        })
+
+        self.assertEqual(
+            result["cards"]["rain"]["title"],
+            "Rain observed now; forecast unavailable",
+        )
+        self.assertIn("being observed now", result["cards"]["rain"]["detail"])
+        self.assertIn("forecast information is unavailable", result["cards"]["rain"]["detail"])
+
+    def test_paris_observed_same_day_precipitation_fields_reach_existing_rules(self):
+        result = self.generate({
+            "temperature": 9,
+            "feelsLike": 9,
+            "humidity": 96,
+            "windSpeed": 2.1,
+            "condition": "Clouds",
+            "localDate": "2026-12-09",
+            "dailyForecast": [{
+                "date": "2026-12-09",
+                "coverage": "complete",
+                "condition": "Clouds",
+                "description": "overcast clouds",
+                "highTemp": 12,
+                "lowTemp": 4,
+                "temp": 9,
+                "precipitationProbability": 29,
+                "rainAmount": 0.1,
+            }],
+        })
+
+        self.assertEqual(result["cards"]["rain"]["title"], "Rain precaution")
+        self.assertEqual(result["cards"]["outdoor"]["title"], "Plan outdoor time carefully")
+        self.assertIn("selected forecast indicates wet weather", result["cards"]["rain"]["reason"])
+        self.assertIn("same local-day forecast evidence", result["cards"]["outdoor"]["reason"])
+
+    def test_paris_probability_without_rain_specific_evidence_does_not_force_umbrella(self):
+        result = self.generate({
+            "temperature": 9,
+            "humidity": 96,
+            "windSpeed": 2.1,
+            "condition": "Clouds",
+            "localDate": "2026-12-09",
+            "dailyForecast": [{
+                "date": "2026-12-09",
+                "coverage": "complete",
+                "condition": "Clouds",
+                "description": "overcast clouds",
+                "precipitationProbability": 29,
+            }],
+        })
+
+        self.assertEqual(result["cards"]["rain"]["title"], "Rain-specific information unavailable")
+        self.assertNotIn("umbrella", result["cards"]["rain"]["detail"].lower())
+        self.assertNotEqual(result["cards"]["outdoor"]["title"], "Plan outdoor time carefully")
 
     def test_tomorrow_first_forecast_is_not_used_as_todays_probability(self):
         result = self.generate({
@@ -570,7 +743,7 @@ class TestMissingRecommendationWeatherData(unittest.TestCase):
             "windSpeed": 2.1,
             "condition": "Mist",
             "dailyForecast": [{
-                "condition": "Clouds",
+                "condition": "light rain",
                 "precipitationProbability": 50,
                 "rainAmount": 0,
             }],
@@ -579,6 +752,46 @@ class TestMissingRecommendationWeatherData(unittest.TestCase):
         self.assertEqual(result["cards"]["rain"]["title"], "Rain precaution")
         self.assertEqual(result["cards"]["outdoor"]["title"], "Plan outdoor time carefully")
         self.assertIn("same local-day forecast evidence", result["cards"]["outdoor"]["reason"])
+
+    def test_snow_and_generic_probability_do_not_recommend_an_umbrella(self):
+        result = self.generate({
+            "temperature": 0,
+            "humidity": 80,
+            "windSpeed": 2,
+            "condition": "Snow",
+            "dailyForecast": [{
+                "condition": "light snow",
+                "precipitationProbability": 35,
+            }],
+        }, {"weatherSensitivities": ["Sensitive to Snow"]})
+
+        rain = result["cards"]["rain"]
+        self.assertEqual(rain["title"], "Rain-specific information unavailable")
+        self.assertIn("does not confirm rainfall", rain["detail"])
+        self.assertEqual(rain["detail"].count("precipitation chance"), 1)
+        self.assertIn("covered route", rain["detail"])
+        self.assertNotIn("umbrella", rain["detail"].lower())
+
+    def test_partial_local_day_rain_and_outdoor_details_disclose_interval_coverage(self):
+        result = self.generate({
+            "temperature": 7,
+            "humidity": 80,
+            "windSpeed": 2,
+            "condition": "Clouds",
+            "localDate": "2026-12-08",
+            "dailyForecast": [{
+                "date": "2026-12-08",
+                "condition": "light rain",
+                "precipitationProbability": 60,
+                "rainAmount": 1.2,
+                "coverage": "partial",
+            }],
+        })
+
+        self.assertIn("available three-hour forecast intervals", result["cards"]["rain"]["detail"])
+        self.assertIn("may not cover the full local day", result["cards"]["rain"]["detail"])
+        self.assertIn("same local-day forecast evidence", result["cards"]["outdoor"]["reason"])
+        self.assertIn("may not cover the full local day", result["cards"]["outdoor"]["detail"])
 
 
 if __name__ == "__main__":

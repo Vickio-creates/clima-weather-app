@@ -16,6 +16,11 @@
   const messageForm = document.querySelector("#assistant-input-form");
   const messageInput = document.querySelector("#assistant-message-input");
   const sendButton = document.querySelector("#assistant-send-btn");
+  const clearConversationButton = document.querySelector("#assistant-clear-btn");
+  const clearConversationDialog = document.querySelector("#assistant-clear-dialog");
+  const clearDialogCancelButton = document.querySelector("#assistant-clear-cancel");
+  const clearDialogConfirmButton = document.querySelector("#assistant-clear-confirm");
+  const clearDialogError = document.querySelector("#assistant-clear-dialog-error");
   const typingIndicator = document.querySelector("#assistant-typing-indicator");
   const weatherPanel = document.querySelector(".assistant-weather-panel");
   const weatherPanelTip = document.querySelector("#weather-panel-tip");
@@ -27,6 +32,7 @@
   const weatherPanelHumidity = document.querySelector("#weather-panel-humidity");
   const weatherPanelWind = document.querySelector("#weather-panel-wind");
   const weatherPanelHighLow = document.querySelector("#weather-panel-high-low");
+  const weatherPanelHighLowLabel = document.querySelector("#weather-panel-high-low-label");
   const weatherPanelSunrise = document.querySelector("#weather-panel-sunrise");
   const weatherPanelSunset = document.querySelector("#weather-panel-sunset");
   const weatherPanelGlanceTemperatures = {
@@ -61,6 +67,8 @@
   let assistantNotice = null;
   let historyRecordIds = new Set();
   let historySnapshotAvailable = false;
+  let historyRevision = 0;
+  let isClearingHistory = false;
   let weatherRequestId = 0;
   let weatherAbortController = null;
   let weatherTipRequestId = 0;
@@ -155,7 +163,631 @@
     return left.id - right.id;
   }
 
-  function createMessage(role, text, createdAt) {
+  const RECOMMENDATION_CARD_ICONS = Object.freeze({
+    clothing: "shirt",
+    rain: "umbrella",
+    outdoor: "trees",
+  });
+  const CLOTHING_ITEM_ICONS = Object.freeze({
+    outerwear: "shirt",
+    layers: "layers-2",
+    lower_body: "layers",
+    footwear: "footprints",
+    main_clothing: "shirt",
+  });
+  const CLOTHING_ITEM_CATEGORIES = new Set([
+    "outerwear",
+    "layers",
+    "lower_body",
+    "footwear",
+    "main_clothing",
+  ]);
+  const RAIN_ITEM_CATEGORIES = new Set(["outerwear", "accessory"]);
+  // Only rule-produced IDs map to local files; the response cannot supply an image URL.
+  const VISUAL_ASSET_BY_ID = Object.freeze({
+    waterproof_outerwear: { category: "outerwear", src: "assets/images/recommendations/outerwear/waterproof_outerwear.webp" },
+    heavy_coat: { category: "outerwear", src: "assets/images/recommendations/outerwear/heavy_coat.webp" },
+    warm_jacket: { category: "outerwear", src: "assets/images/recommendations/outerwear/warm_jacket.webp" },
+    light_jacket: { category: "outerwear", src: "assets/images/recommendations/outerwear/light_jacket.webp" },
+    warm_sweater: { category: "layers", src: "assets/images/recommendations/clothing/warm_sweater.webp" },
+    thermal_layers: { category: "layers", src: "assets/images/recommendations/clothing/thermal_layers.webp" },
+    comfortable_trousers: { category: "lower_body", src: "assets/images/recommendations/clothing/comfortable_trousers.webp" },
+    lightweight_trousers: { category: "lower_body", src: "assets/images/recommendations/clothing/lightweight_trousers.webp" },
+    breathable_top: { category: "main_clothing", src: "assets/images/recommendations/clothing/breathable_top.webp" },
+    lightweight_top: { category: "main_clothing", src: "assets/images/recommendations/clothing/lightweight_top.webp" },
+    t_shirt: { category: "main_clothing", src: "assets/images/recommendations/clothing/t_shirt.webp" },
+    closed_shoes: { category: "footwear", src: "assets/images/recommendations/footwear/closed_shoes.webp" },
+    everyday_footwear: { category: "footwear", src: "assets/images/recommendations/footwear/everyday_footwear.webp" },
+    umbrella: { category: "accessory", src: "assets/images/recommendations/accessories/umbrella.webp" },
+  });
+  const CLOTHING_ITEM_DISPLAY_LABELS = Object.freeze({
+    waterproof_outerwear: "Waterproof outerwear",
+    heavy_coat: "Heavy coat",
+    warm_jacket: "Warm jacket",
+    light_jacket: "Light jacket",
+    warm_sweater: "Warm sweater",
+    thermal_layers: "Thermal layers",
+    comfortable_trousers: "Comfortable trousers",
+    lightweight_trousers: "Lightweight trousers",
+    breathable_top: "Breathable top",
+    lightweight_top: "Lightweight top",
+    t_shirt: "T-shirt",
+    closed_shoes: "Closed shoes",
+    everyday_footwear: "Everyday footwear",
+    umbrella: "Umbrella",
+  });
+  const WEATHER_SUMMARY_TYPES = Object.freeze({
+    temperature: { label: "Temperature", unit: "°C", icon: "thermometer", kind: "temperature" },
+    feels_like: { label: "Feels like", unit: "°C", icon: "thermometer", kind: "temperature" },
+    temperature_high: { label: "High", unit: "°C", icon: "thermometer", kind: "temperature" },
+    temperature_low: { label: "Low", unit: "°C", icon: "thermometer", kind: "temperature" },
+    wind_speed: { label: "Wind", unit: "m/s", icon: "wind", kind: "wind" },
+    humidity: { label: "Humidity", unit: "%", icon: "droplets", kind: "percentage" },
+    precipitation_probability: {
+      label: "Precipitation chance",
+      unit: "%",
+      icon: "droplets",
+      kind: "percentage",
+    },
+    rain_amount: { label: "Rainfall", unit: "mm", icon: "cloud-rain", kind: "amount" },
+    condition: { label: "Condition", unit: "", icon: "cloud", kind: "condition" },
+  });
+
+  function formatAssistantDate(isoDate) {
+    if (!isIsoCalendarDate(isoDate)) return isoDate;
+    const [year, month, day] = isoDate.split("-").map(Number);
+    return new Intl.DateTimeFormat("en-GB", {
+      day: "numeric",
+      month: "short",
+      year: "numeric",
+      timeZone: "UTC",
+    }).format(new Date(Date.UTC(year, month - 1, day)));
+  }
+
+  function formatConditionLabel(condition) {
+    if (typeof condition !== "string" || condition.length === 0) return condition;
+    return condition.charAt(0).toLocaleUpperCase() + condition.slice(1);
+  }
+
+  function isBoundedCardText(value, maximumLength) {
+    return (
+      typeof value === "string" &&
+      value.trim() !== "" &&
+      Array.from(value).length <= maximumLength
+    );
+  }
+
+  function isIsoCalendarDate(value) {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+    if (!match) return false;
+
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    if (year < 1 || month < 1 || month > 12) return false;
+
+    const leapYear = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+    const daysByMonth = [31, leapYear ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    return day >= 1 && day <= daysByMonth[month - 1];
+  }
+
+  function validateRecommendationCards(rawCards, expectedLocation) {
+    if (!Array.isArray(rawCards) || rawCards.length === 0 || rawCards.length > 3) {
+      return [];
+    }
+
+    const allowedCardFields = new Set([
+      "category",
+      "title",
+      "description",
+      "reason",
+      "icon",
+      "items",
+      "location",
+      "date_context",
+    ]);
+    const validCards = [];
+    const seenCategories = new Set();
+
+    rawCards.forEach((card) => {
+      if (
+        card === null ||
+        typeof card !== "object" ||
+        Array.isArray(card) ||
+        Object.keys(card).some((key) => !allowedCardFields.has(key))
+      ) {
+        return;
+      }
+
+      const { category, title, description, icon, location, date_context: dateContext } = card;
+      if (
+        typeof category !== "string" ||
+        !Object.hasOwn(RECOMMENDATION_CARD_ICONS, category) ||
+        icon !== RECOMMENDATION_CARD_ICONS[category] ||
+        seenCategories.has(category) ||
+        !isBoundedCardText(title, 120) ||
+        title.toLowerCase().includes("unavailable") ||
+        !isBoundedCardText(description, 500) ||
+        location === null ||
+        typeof location !== "object" ||
+        Array.isArray(location) ||
+        Object.keys(location).some((key) => !["city", "country", "display"].includes(key)) ||
+        !isBoundedCardText(location.city, 120) ||
+        !isBoundedCardText(location.display, 180) ||
+        (Object.hasOwn(location, "country") && !isBoundedCardText(location.country, 100)) ||
+        (typeof expectedLocation === "string" &&
+          expectedLocation.trim() !== "" &&
+          location.display !== expectedLocation)
+      ) {
+        return;
+      }
+
+      if (Object.hasOwn(card, "reason") && !isBoundedCardText(card.reason, 500)) return;
+
+      if (
+        dateContext === null ||
+        typeof dateContext !== "object" ||
+        Array.isArray(dateContext) ||
+        Object.keys(dateContext).some((key) => !["type", "date", "label"].includes(key)) ||
+        !["current_observation", "forecast"].includes(dateContext.type) ||
+        (dateContext.type === "forecast" && !isIsoCalendarDate(dateContext.date)) ||
+        (Object.hasOwn(dateContext, "date") && !isIsoCalendarDate(dateContext.date)) ||
+        (Object.hasOwn(dateContext, "label") && !isBoundedCardText(dateContext.label, 40))
+      ) {
+        return;
+      }
+
+      let items;
+      if (Object.hasOwn(card, "items")) {
+        if (
+          !["clothing", "rain"].includes(category) ||
+          !Array.isArray(card.items) ||
+          card.items.length > 8 ||
+          card.items.some(
+            (item) =>
+              item === null ||
+              typeof item !== "object" ||
+              Array.isArray(item) ||
+              Object.keys(item).some((key) => !["category", "label", "visual_id"].includes(key)) ||
+              !(category === "clothing" ? CLOTHING_ITEM_CATEGORIES : RAIN_ITEM_CATEGORIES).has(item.category) ||
+              !isBoundedCardText(item.label, 180),
+          )
+        ) {
+          return;
+        }
+        const allowedItemCategories = category === "clothing" ? CLOTHING_ITEM_CATEGORIES : RAIN_ITEM_CATEGORIES;
+        items = card.items.map((item) => {
+          const safeItem = { category: item.category, label: item.label.trim() };
+          const visual = typeof item.visual_id === "string" ? VISUAL_ASSET_BY_ID[item.visual_id] : null;
+          if (visual && visual.category === item.category && allowedItemCategories.has(visual.category)) {
+            safeItem.visual_id = item.visual_id;
+          }
+          return safeItem;
+        });
+      }
+
+      validCards.push({
+        category,
+        title: title.trim(),
+        description: description.trim(),
+        icon,
+        reason: Object.hasOwn(card, "reason") ? card.reason.trim() : null,
+        items,
+        location: { display: location.display.trim() },
+        dateContext: {
+          type: dateContext.type,
+          date: Object.hasOwn(dateContext, "date") ? dateContext.date : null,
+        },
+      });
+      seenCategories.add(category);
+    });
+
+    return validCards;
+  }
+
+  function weatherConditionIcon(condition) {
+    const text = condition.toLocaleLowerCase();
+    if (text.includes("thunder")) return "cloud-lightning";
+    if (text.includes("snow") || text.includes("sleet")) return "cloud-snow";
+    if (text.includes("rain") || text.includes("drizzle") || text.includes("shower")) return "cloud-rain";
+    if (text.includes("mist") || text.includes("fog") || text.includes("haze")) return "cloud-fog";
+    if (text.includes("clear") || text.includes("sun")) return "sun";
+    if (text.includes("cloud")) return "cloud";
+    return "circle-help";
+  }
+
+  function validateWeatherSummary(rawSummary, expectedLocation) {
+    if (
+      rawSummary === null ||
+      typeof rawSummary !== "object" ||
+      Array.isArray(rawSummary) ||
+        Object.keys(rawSummary).some(
+        (key) => !["type", "location", "date", "measurements", "records"].includes(key),
+      ) ||
+      !["current_observation", "forecast"].includes(rawSummary.type)
+    ) {
+      return null;
+    }
+
+    const location = rawSummary.location;
+    if (
+      location === null ||
+      typeof location !== "object" ||
+      Array.isArray(location) ||
+      Object.keys(location).some((key) => !["city", "country", "display"].includes(key)) ||
+      !isBoundedCardText(location.city, 120) ||
+      !isBoundedCardText(location.display, 180) ||
+      (Object.hasOwn(location, "country") && !isBoundedCardText(location.country, 100)) ||
+      (typeof expectedLocation === "string" &&
+        expectedLocation.trim() !== "" &&
+        location.display !== expectedLocation)
+    ) {
+      return null;
+    }
+
+    const allowedTypes =
+      rawSummary.type === "current_observation"
+        ? new Set(["temperature", "feels_like", "condition", "wind_speed", "humidity"])
+        : new Set([
+            "temperature",
+            "temperature_high",
+            "temperature_low",
+            "condition",
+            "precipitation_probability",
+            "rain_amount",
+          ]);
+      const normalizeMeasurements = (rawMeasurements, summaryType = rawSummary.type) => {
+      if (!Array.isArray(rawMeasurements) || rawMeasurements.length < 1 || rawMeasurements.length > 6) {
+        return null;
+      }
+      const seen = new Set();
+      const measurements = [];
+      for (const rawMeasurement of rawMeasurements) {
+        if (
+          rawMeasurement === null ||
+          typeof rawMeasurement !== "object" ||
+          Array.isArray(rawMeasurement) ||
+          Object.keys(rawMeasurement).some(
+            (key) => !["type", "label", "value", "unit", "icon"].includes(key),
+          ) ||
+          typeof rawMeasurement.type !== "string" ||
+          !allowedTypes.has(rawMeasurement.type) ||
+          seen.has(rawMeasurement.type)
+        ) {
+          return null;
+        }
+
+        const definition = WEATHER_SUMMARY_TYPES[rawMeasurement.type];
+        let value = rawMeasurement.value;
+        let icon = definition.icon;
+        if (definition.kind === "condition") {
+          if (!isBoundedCardText(value, 100)) return null;
+          value = value.trim();
+          icon = weatherConditionIcon(value);
+        } else {
+          if (typeof value !== "number" || !Number.isFinite(value)) return null;
+          if (definition.kind === "temperature" && (value < -100 || value > 70)) return null;
+          if (definition.kind === "wind" && (value < 0 || value > 250)) return null;
+          if (definition.kind === "percentage" && (value < 0 || value > 100)) return null;
+          if (definition.kind === "amount" && (value < 0 || value > 10000)) return null;
+        }
+
+        const label = summaryType === "forecast" && rawMeasurement.type === "temperature"
+          ? "Representative temperature"
+          : definition.label;
+        const legacyTemperatureLabel = summaryType === "forecast" &&
+          rawMeasurement.type === "temperature" &&
+          rawMeasurement.label === definition.label;
+        if (
+          (rawMeasurement.label !== label && !legacyTemperatureLabel) ||
+          rawMeasurement.unit !== definition.unit ||
+          rawMeasurement.icon !== icon
+        ) {
+          return null;
+        }
+        measurements.push({
+          type: rawMeasurement.type,
+          label,
+          value,
+          unit: definition.unit,
+          icon,
+        });
+        seen.add(rawMeasurement.type);
+      }
+      return measurements;
+    };
+
+    const safeLocation = {
+      city: location.city.trim(),
+      display: location.display.trim(),
+      ...(Object.hasOwn(location, "country") ? { country: location.country.trim() } : {}),
+    };
+    let summary;
+    if (rawSummary.type === "current_observation") {
+      if (
+        Object.hasOwn(rawSummary, "records") ||
+        !Object.hasOwn(rawSummary, "measurements") ||
+        (Object.hasOwn(rawSummary, "date") && !isIsoCalendarDate(rawSummary.date))
+      ) {
+        return null;
+      }
+      const measurements = normalizeMeasurements(rawSummary.measurements);
+      if (!measurements) return null;
+      summary = {
+        type: rawSummary.type,
+        location: safeLocation,
+        ...(Object.hasOwn(rawSummary, "date") ? { date: rawSummary.date } : {}),
+        measurements,
+      };
+    } else {
+      if (Object.hasOwn(rawSummary, "date") || Object.hasOwn(rawSummary, "measurements")) return null;
+      if (!Array.isArray(rawSummary.records) || rawSummary.records.length < 1 || rawSummary.records.length > 4) {
+        return null;
+      }
+      const seenDates = new Set();
+      const records = [];
+      for (const record of rawSummary.records) {
+        if (
+          record === null ||
+          typeof record !== "object" ||
+          Array.isArray(record) ||
+          Object.keys(record).some((key) => !["date", "measurements", "coverage"].includes(key)) ||
+          !isIsoCalendarDate(record.date) ||
+          (Object.hasOwn(record, "coverage") && !["complete", "partial"].includes(record.coverage)) ||
+          seenDates.has(record.date)
+        ) {
+          return null;
+        }
+        const measurements = normalizeMeasurements(record.measurements, "forecast");
+        if (!measurements) return null;
+        records.push({
+          date: record.date,
+          measurements,
+          ...(Object.hasOwn(record, "coverage") ? { coverage: record.coverage } : {}),
+        });
+        seenDates.add(record.date);
+      }
+      summary = { type: rawSummary.type, location: safeLocation, records };
+    }
+
+    try {
+      return JSON.stringify(summary).length <= 8192 ? summary : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function createWeatherSummary(rawSummary, expectedLocation) {
+    const summary = validateWeatherSummary(rawSummary, expectedLocation);
+    if (!summary) return null;
+
+    const section = document.createElement("section");
+    section.className = "assistant-weather-summary";
+    section.setAttribute("aria-label", "Weather information used for this answer");
+
+    const context = document.createElement("p");
+    context.className = "assistant-weather-summary-context";
+    const contextParts = [summary.location.display];
+    if (summary.type === "current_observation") {
+      contextParts.push(
+        summary.date
+          ? `Current observations · ${formatAssistantDate(summary.date)}`
+          : "Current observations",
+      );
+    } else {
+      contextParts.push("Forecast");
+    }
+    context.textContent = contextParts.join(" · ");
+    section.appendChild(context);
+
+    const appendMeasurementGroup = (measurements, recordDate = null) => {
+      const group = document.createElement("div");
+      group.className = "assistant-weather-summary-record";
+      if (recordDate) {
+        const dateHeading = document.createElement("h4");
+        dateHeading.className = "assistant-weather-summary-date";
+      dateHeading.textContent = formatAssistantDate(recordDate);
+        group.appendChild(dateHeading);
+      }
+
+      const list = document.createElement("ul");
+      list.className = "assistant-weather-summary-measurements";
+      measurements.forEach((measurement) => {
+        const item = document.createElement("li");
+        item.className = "assistant-weather-summary-item";
+        const icon = document.createElement("i");
+        icon.setAttribute("data-lucide", measurement.icon);
+        icon.setAttribute("aria-hidden", "true");
+        item.appendChild(icon);
+
+        const text = document.createElement("span");
+        text.className = "assistant-weather-summary-value";
+        const label = document.createElement("span");
+        label.className = "assistant-weather-summary-label";
+        label.textContent = measurement.label;
+        const value = document.createElement("strong");
+        const displayValue = measurement.type === "condition"
+          ? formatConditionLabel(measurement.value)
+          : measurement.value;
+        value.textContent = `${displayValue}${measurement.unit ? ` ${measurement.unit}` : ""}`;
+        text.appendChild(label);
+        text.appendChild(value);
+        item.appendChild(text);
+        list.appendChild(item);
+      });
+      group.appendChild(list);
+      section.appendChild(group);
+    };
+
+    if (summary.type === "current_observation") {
+      appendMeasurementGroup(summary.measurements);
+    } else {
+      summary.records.forEach((record) => {
+        const groupStart = section.children.length;
+        appendMeasurementGroup(record.measurements, record.date);
+        const group = section.children[groupStart];
+        if (!group) return;
+        const coverage = document.createElement("p");
+        coverage.className = "assistant-weather-summary-coverage";
+        coverage.textContent = record.coverage === "complete"
+          ? "Forecast intervals cover the local day."
+          : record.coverage === "partial"
+            ? "Partial forecast: values describe available intervals only."
+            : "Forecast coverage was not recorded for this saved message.";
+        group.appendChild(coverage);
+      });
+    }
+    return section;
+  }
+
+  function createRecommendationCards(rawCards, presentation, expectedLocation) {
+    let cards;
+    try {
+      cards = validateRecommendationCards(rawCards, expectedLocation);
+    } catch {
+      return null;
+    }
+    if (cards.length === 0) return null;
+
+    const section = document.createElement("section");
+    section.className = "assistant-recommendation-cards";
+    const heading = document.createElement("h3");
+    heading.className = "assistant-recommendation-heading";
+    heading.textContent = "Recommended for you";
+    section.appendChild(heading);
+
+    const groups = document.createElement("div");
+    groups.className = "assistant-recommendation-groups";
+    const firstContext = cards[0];
+    const sharedContext = cards.every(
+      (card) =>
+        card.location.display === firstContext.location.display &&
+        card.dateContext.date === firstContext.dateContext.date &&
+        card.dateContext.type === firstContext.dateContext.type,
+    );
+
+    cards.forEach((card) => {
+      const group = document.createElement("article");
+      group.className = `assistant-recommendation-group assistant-recommendation-group-${card.category}`;
+      if (card.category === "clothing" && card.items?.length) {
+        group.className += " assistant-recommendation-group-with-items";
+      }
+
+      const summary = document.createElement("div");
+      summary.className = "assistant-recommendation-summary";
+
+      const icon = document.createElement("i");
+      icon.setAttribute("data-lucide", card.icon);
+      icon.setAttribute("aria-hidden", "true");
+      summary.appendChild(icon);
+
+      const text = document.createElement("div");
+      text.className = "assistant-recommendation-summary-text";
+      const title = document.createElement("h4");
+      title.className = "assistant-recommendation-title";
+      title.textContent = card.title;
+      text.appendChild(title);
+
+      const normalizedTitle = card.title.trim().toLowerCase();
+      const normalizedDescription = card.description.trim().toLowerCase();
+      if (normalizedDescription !== normalizedTitle) {
+        const description = document.createElement("p");
+        description.className = "assistant-recommendation-description";
+        description.textContent = card.description;
+        text.appendChild(description);
+      }
+      summary.appendChild(text);
+      group.appendChild(summary);
+
+      if (card.items?.length) {
+        const itemList = document.createElement("ul");
+        itemList.className = `assistant-recommendation-items assistant-recommendation-items-${card.category}${card.items.length === 4 ? " assistant-recommendation-items-count-4" : ""}`;
+        card.items.forEach((item) => {
+          const itemCard = document.createElement("li");
+          itemCard.className = "assistant-recommendation-item-card";
+          const visual = item.visual_id ? VISUAL_ASSET_BY_ID[item.visual_id] : null;
+          const visualWrap = document.createElement("span");
+          visualWrap.className = `assistant-recommendation-item-visual${visual ? " assistant-recommendation-item-visual-has-asset" : ""}`;
+          const itemIcon = document.createElement("i");
+          itemIcon.className = "assistant-recommendation-item-visual-icon";
+          itemIcon.setAttribute("data-lucide", CLOTHING_ITEM_ICONS[item.category] || "umbrella");
+          itemIcon.setAttribute("aria-hidden", "true");
+          visualWrap.appendChild(itemIcon);
+          if (visual && visual.category === item.category) {
+            const image = document.createElement("img");
+            image.className = "assistant-recommendation-item-image";
+            image.alt = "";
+            image.setAttribute("aria-hidden", "true");
+            image.loading = "lazy";
+            image.hidden = true;
+            image.onload = () => {
+              visualWrap.className = "assistant-recommendation-item-visual assistant-recommendation-item-visual-has-asset assistant-recommendation-item-visual-has-image";
+              image.hidden = false;
+            };
+            image.onerror = () => {
+              image.hidden = true;
+              visualWrap.className = "assistant-recommendation-item-visual assistant-recommendation-item-visual-has-asset";
+            };
+            visualWrap.appendChild(image);
+            image.src = visual.src;
+          }
+          itemCard.appendChild(visualWrap);
+          const itemLabel = document.createElement("span");
+          itemLabel.textContent = CLOTHING_ITEM_DISPLAY_LABELS[item.visual_id] || item.label;
+          itemCard.appendChild(itemLabel);
+          itemList.appendChild(itemCard);
+        });
+        group.appendChild(itemList);
+      }
+
+      const normalizedReason = card.reason?.trim().toLowerCase();
+      const itemLabels = (card.items || []).map((item) => item.label.trim().toLowerCase());
+      if (
+        card.reason &&
+        normalizedReason !== normalizedTitle &&
+        normalizedReason !== normalizedDescription &&
+        !itemLabels.includes(normalizedReason)
+      ) {
+        const reason = document.createElement("p");
+        reason.className = "assistant-recommendation-reason";
+        reason.textContent = card.reason;
+        group.appendChild(reason);
+      }
+
+      if (!sharedContext) {
+        group.appendChild(createRecommendationContext(card, presentation));
+      }
+
+      groups.appendChild(group);
+    });
+
+    section.appendChild(groups);
+    if (sharedContext) {
+      // Location and exact date are shared once, rather than repeated per card.
+      section.appendChild(createRecommendationContext(firstContext, presentation));
+    }
+    return section;
+  }
+
+  function createRecommendationContext(card, presentation) {
+    const contextParts = [card.location.display];
+    if (card.dateContext.date) {
+      // Stored snapshots keep an absolute date so old cards never become "today" later.
+      contextParts.push(
+        card.dateContext.type === "forecast" ? "Forecast" : "Current observations",
+        formatAssistantDate(card.dateContext.date),
+      );
+    } else if (presentation !== "history" && card.dateContext.type === "current_observation") {
+      contextParts.push("Current conditions");
+    }
+
+    const context = document.createElement("p");
+    context.className = "assistant-recommendation-context";
+    context.textContent = contextParts.join(" · ");
+    return context;
+  }
+
+  function createMessage(role, text, createdAt, recommendationCards = null, cardPresentation = "current", expectedLocation = null, weatherSummary = null) {
     const message = document.createElement("div");
     message.className = `assistant-message role-${role}`;
 
@@ -177,7 +809,29 @@
     bubble.className = "message-bubble";
     // Stored user and assistant text is treated only as text, never as markup.
     bubble.textContent = text;
+    if (role === "assistant") {
+      try {
+        const summary = createWeatherSummary(weatherSummary, expectedLocation);
+        if (summary) bubble.appendChild(summary);
+      } catch {
+        // A missing summary must not affect the normal conversational reply.
+      }
+    }
     content.appendChild(bubble);
+
+    if (role === "assistant") {
+      // Cards are optional metadata; a rendering problem must never hide the confirmed reply.
+      try {
+        const cards = createRecommendationCards(
+          recommendationCards,
+          cardPresentation,
+          expectedLocation,
+        );
+        if (cards) content.appendChild(cards);
+      } catch {
+        // Text-only messages remain available if a browser cannot build the card nodes.
+      }
+    }
 
     const timestamp = document.createElement("time");
     timestamp.className = "message-time";
@@ -225,6 +879,7 @@
     if (weatherPanelHumidity) weatherPanelHumidity.textContent = "--%";
     if (weatherPanelWind) weatherPanelWind.textContent = "-- m/s";
     if (weatherPanelHighLow) weatherPanelHighLow.textContent = "--°C / --°C";
+    if (weatherPanelHighLowLabel) weatherPanelHighLowLabel.textContent = "Forecast range unavailable";
     if (weatherPanelSunrise) weatherPanelSunrise.textContent = "--:--";
     if (weatherPanelSunset) weatherPanelSunset.textContent = "--:--";
     for (const temperature of Object.values(weatherPanelGlanceTemperatures)) {
@@ -558,12 +1213,12 @@
   }
 
   function renderWeatherPanel(payload, location) {
-    // Keep the chosen location label even when OpenWeather resolves a nearby place.
+    // Display the canonical name returned with this same weather response, without changing its request identity.
     if (weatherPanelCity) {
-      weatherPanelCity.textContent = location.city || location.display || payload.city;
+      weatherPanelCity.textContent = payload.city || location.city || location.display || "Current location";
     }
     if (weatherPanelCountry) {
-      weatherPanelCountry.textContent = location.country || payload.country;
+      weatherPanelCountry.textContent = payload.country || location.country || "--";
     }
     if (weatherPanelTemperature) {
       weatherPanelTemperature.textContent = formatWeatherMeasurement(
@@ -597,9 +1252,29 @@
       );
     }
     if (weatherPanelHighLow) {
-      weatherPanelHighLow.textContent =
-        `${formatWeatherMeasurement(payload.highTemp, "°C")} / ` +
-        formatWeatherMeasurement(payload.lowTemp, "°C");
+      const localDate = isIsoCalendarDate(payload.localDate) ? payload.localDate : null;
+      const todayForecast = localDate && Array.isArray(payload.dailyForecast)
+        ? payload.dailyForecast.find((record) => record?.date === localDate)
+        : null;
+      const high = typeof todayForecast?.highTemp === "number" && Number.isFinite(todayForecast.highTemp)
+        ? todayForecast.highTemp
+        : null;
+      const low = typeof todayForecast?.lowTemp === "number" && Number.isFinite(todayForecast.lowTemp)
+        ? todayForecast.lowTemp
+        : null;
+
+      if (todayForecast && (high !== null || low !== null)) {
+        weatherPanelHighLow.textContent =
+          `${formatWeatherMeasurement(high, "°C")} / ${formatWeatherMeasurement(low, "°C")}`;
+        if (weatherPanelHighLowLabel) {
+          weatherPanelHighLowLabel.textContent = todayForecast.coverage === "complete"
+            ? "Daily forecast high / low"
+            : "Available forecast range";
+        }
+      } else {
+        weatherPanelHighLow.textContent = "--°C / --°C";
+        if (weatherPanelHighLowLabel) weatherPanelHighLowLabel.textContent = "Forecast range unavailable";
+      }
     }
     if (weatherPanelSunrise) {
       weatherPanelSunrise.textContent = formatWeatherTime(
@@ -773,7 +1448,10 @@
         });
         const payload = await response.json().catch(() => null);
 
-        if (requestId !== weatherRequestId) {
+        if (
+          requestId !== weatherRequestId ||
+          resolveAssistantLocation().key !== locationKey
+        ) {
           return { available: false, superseded: true, key: locationKey };
         }
         if (!response.ok || !isValidWeatherResponse(payload)) {
@@ -786,7 +1464,10 @@
         // provider's observation time, which the current endpoint does not expose.
         return { available: true, key: locationKey, receivedAt: Date.now() };
       } catch (error) {
-        if (requestId !== weatherRequestId || error?.name === "AbortError") {
+        if (
+          requestId !== weatherRequestId || error?.name === "AbortError" ||
+          resolveAssistantLocation().key !== locationKey
+        ) {
           return { available: false, superseded: true, key: locationKey };
         }
 
@@ -911,9 +1592,21 @@
 
   function updateComposerDisabledState() {
     const shouldDisable =
-      !historyLoaded || isSending || isRedirecting || sendingBlockedUntilRefresh;
+      !historyLoaded || isSending || isClearingHistory || isRedirecting || sendingBlockedUntilRefresh;
     if (messageInput) messageInput.disabled = shouldDisable;
     if (sendButton) sendButton.disabled = shouldDisable;
+    if (clearConversationButton) {
+      clearConversationButton.disabled =
+        !historyLoaded || historyRecordIds.size === 0 || isSending || isClearingHistory || isRedirecting;
+    }
+    if (clearDialogCancelButton) {
+      clearDialogCancelButton.disabled = isClearingHistory;
+    }
+    if (clearDialogConfirmButton) {
+      clearDialogConfirmButton.disabled = isClearingHistory;
+      clearDialogConfirmButton.setAttribute("aria-busy", String(isClearingHistory));
+      clearDialogConfirmButton.textContent = isClearingHistory ? "Clearing..." : "Clear conversation";
+    }
     suggestionButtons.forEach((button) => {
       button.disabled = shouldDisable;
     });
@@ -999,10 +1692,20 @@
         typeof record.assistant_response === "string" &&
         record.assistant_response.trim() !== ""
       ) {
+        const weatherContext =
+          record.weather_context !== null &&
+          typeof record.weather_context === "object" &&
+          !Array.isArray(record.weather_context)
+            ? record.weather_context
+            : null;
         const assistantMessage = createMessage(
           "assistant",
           record.assistant_response,
           record.created_at,
+          weatherContext?.recommendation_cards,
+          "history",
+          typeof weatherContext?.location === "string" ? weatherContext.location : null,
+          weatherContext?.weather_summary,
         );
         assistantMessage.dataset.historyRecordId = String(record.id);
         renderedMessages.appendChild(assistantMessage);
@@ -1025,6 +1728,8 @@
   }
 
   async function fetchConversationHistory() {
+    const accountIdAtRequest = getAssistantAccountId();
+    const historyRevisionAtRequest = historyRevision;
     // A GET request can confirm a save without creating another conversation row.
     const response = await fetch("backend/assistant/history.php", {
       method: "GET",
@@ -1032,6 +1737,12 @@
       headers: { Accept: "application/json" },
     });
     const payload = await response.json().catch(() => null);
+
+    if (
+      !isAssistantAccountCurrent(accountIdAtRequest) ||
+      historyRevisionAtRequest !== historyRevision ||
+      isClearingHistory
+    ) return null;
 
     if (response.status === 401) {
       redirectToLogin();
@@ -1059,6 +1770,29 @@
           ? payload.conversation_started
           : null,
     };
+  }
+
+  function getAssistantAccountId() {
+    const user = typeof window.getClimaUser === "function" ? window.getClimaUser() : null;
+    const rawId = user && user.id;
+    if (typeof rawId === "number" && Number.isSafeInteger(rawId) && rawId > 0) {
+      return String(rawId);
+    }
+    if (typeof rawId === "string" && /^[1-9]\d*$/.test(rawId)) {
+      const numericId = Number(rawId);
+      return Number.isSafeInteger(numericId) ? String(numericId) : null;
+    }
+    return null;
+  }
+
+  function isAssistantAccountCurrent(expectedAccountId) {
+    if (expectedAccountId === null) return true;
+    if (getAssistantAccountId() !== expectedAccountId) return false;
+    try {
+      return window.localStorage.getItem("climaAccountStateUserId") === expectedAccountId;
+    } catch {
+      return false;
+    }
   }
 
   async function initializeAssistantHistory() {
@@ -1093,6 +1827,88 @@
       // history is loading, so resolve the saved-location fallback once more.
       void loadAssistantWeatherPanel();
     }
+  }
+
+  async function clearConversationHistory() {
+    if (
+      !clearConversationDialog?.open ||
+      historyRecordIds.size === 0 ||
+      !historyLoaded ||
+      isSending ||
+      isClearingHistory ||
+      isRedirecting
+    ) return;
+
+    const accountIdAtRequest = getAssistantAccountId();
+    if (!isAssistantAccountCurrent(accountIdAtRequest)) return;
+
+    let deletionSucceeded = false;
+
+    // Invalidate older history reads before the deletion starts so they cannot restore removed messages.
+    historyRevision += 1;
+    isClearingHistory = true;
+    updateComposerDisabledState();
+
+    try {
+      const response = await fetch("backend/assistant/history.php", {
+        method: "DELETE",
+        credentials: "include",
+        headers: { Accept: "application/json" },
+      });
+      const payload = await response.json().catch(() => null);
+
+      if (!isAssistantAccountCurrent(accountIdAtRequest)) return;
+      if (response.status === 401) {
+        redirectToLogin();
+        return;
+      }
+      if (
+        !response.ok ||
+        payload?.success !== true ||
+        !Number.isSafeInteger(payload.deleted_count) ||
+        payload.deleted_count < 0
+      ) {
+        throw new Error("Conversation deletion was not confirmed.");
+      }
+
+      // A second revision invalidates reads that began while the DELETE was pending.
+      historyRevision += 1;
+      renderHistory([], null, true);
+      clearAssistantNotice();
+      deletionSucceeded = true;
+    } catch {
+      if (isAssistantAccountCurrent(accountIdAtRequest)) {
+        if (clearDialogError) {
+          clearDialogError.textContent = "We couldn't clear your conversation. Please try again.";
+          clearDialogError.hidden = false;
+        }
+      }
+    } finally {
+      isClearingHistory = false;
+      updateComposerDisabledState();
+      if (deletionSucceeded && clearConversationDialog?.open) {
+        clearConversationDialog.close();
+      }
+    }
+  }
+
+  function openClearConversationDialog() {
+    if (
+      !historyLoaded ||
+      historyRecordIds.size === 0 ||
+      isSending ||
+      isClearingHistory ||
+      isRedirecting ||
+      typeof clearConversationDialog?.showModal !== "function"
+    ) return;
+
+    if (clearDialogError) {
+      clearDialogError.textContent = "";
+      clearDialogError.hidden = true;
+    }
+
+    clearConversationDialog.showModal();
+    clearDialogCancelButton?.focus({ preventScroll: true });
   }
 
   async function reconcileUncertainSubmission(
@@ -1141,6 +1957,7 @@
   async function sendMessage(rawMessage) {
     if (
       isSending ||
+      isClearingHistory ||
       !historyLoaded ||
       isRedirecting ||
       sendingBlockedUntilRefresh
@@ -1164,6 +1981,7 @@
 
     const hadVisibleHistory =
       historyList.querySelector(".assistant-message") !== null;
+    const accountIdAtSend = getAssistantAccountId();
     const historyIdsBeforeSend = new Set(historyRecordIds);
     const hadHistorySnapshot = historySnapshotAvailable;
     if (historyList.dataset.historyRendered !== "true") {
@@ -1226,6 +2044,11 @@
         requestBody.location_display = chatLocation.display;
       }
 
+      if (!isAssistantAccountCurrent(accountIdAtSend)) {
+        userMessage.remove();
+        return;
+      }
+
       let response;
       try {
         response = await fetch("backend/assistant/chat.php", {
@@ -1244,6 +2067,11 @@
       }
 
       const payload = await response.json().catch(() => null);
+
+      if (!isAssistantAccountCurrent(accountIdAtSend)) {
+        userMessage.remove();
+        return;
+      }
 
       if (response.status === 401) {
         userMessage.remove();
@@ -1283,6 +2111,10 @@
         "assistant",
         payload.reply,
         payload.timestamp,
+        payload.recommendation_cards,
+        "current",
+        typeof payload.location === "string" ? payload.location : null,
+        payload.weather_summary,
       );
       historyList.appendChild(assistantMessage);
       clearAssistantNotice();
@@ -1295,6 +2127,10 @@
         }
       }
     } catch {
+      if (!isAssistantAccountCurrent(accountIdAtSend)) {
+        userMessage.remove();
+        return;
+      }
       userMessage.remove();
       if (outcomeIsUncertain) {
         if (!hadVisibleHistory) setWelcomeVisibility(true);
@@ -1329,6 +2165,33 @@
       button.addEventListener("click", () => {
         void sendMessage(button.textContent ?? "");
       });
+    });
+
+    clearConversationButton?.addEventListener("click", () => {
+      openClearConversationDialog();
+    });
+
+    clearDialogCancelButton?.addEventListener("click", () => {
+      if (!isClearingHistory && clearConversationDialog?.open) {
+        clearConversationDialog.close();
+      }
+    });
+
+    clearDialogConfirmButton?.addEventListener("click", () => {
+      return clearConversationHistory();
+    });
+
+    clearConversationDialog?.addEventListener("cancel", (event) => {
+      // The request cannot be canceled after it has started, so keep its modal open until it settles.
+      if (isClearingHistory) event.preventDefault();
+    });
+
+    clearConversationDialog?.addEventListener("close", () => {
+      if (clearConversationButton && !clearConversationButton.disabled) {
+        clearConversationButton.focus({ preventScroll: true });
+      } else if (messageInput && !messageInput.disabled) {
+        messageInput.focus({ preventScroll: true });
+      }
     });
 
     updateComposerDisabledState();

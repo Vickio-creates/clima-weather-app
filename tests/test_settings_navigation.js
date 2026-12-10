@@ -37,7 +37,7 @@ function createProfilePage(initialHash = "") {
   const tabs = tabNames.map((name) => new FakeElement({ profileTab: name }));
   const panels = tabNames.map((name) => new FakeElement({ profilePanel: name }));
   const summarySelectors = [
-    "[data-summary-activities]", "[data-summary-sensitivities]",
+    "[data-summary-lifestyle]", "[data-summary-sensitivities]",
     "[data-summary-clothing]", "[data-summary-assistant]",
   ];
   const summaries = new Map(summarySelectors.map((selector) => [selector, new FakeElement()]));
@@ -131,6 +131,25 @@ async function run() {
   settingsLinks.forEach((href) => {
     assert.equal(fs.existsSync(path.join(root, href.split("#")[0])), true, `Settings destination exists: ${href}`);
   });
+
+  const profileMarkup = fs.readFileSync(path.join(root, "profile.html"), "utf8");
+  const profileEditMarkup = fs.readFileSync(path.join(root, "profile-edit.html"), "utf8");
+  assert.match(profileMarkup, /<span>Lifestyle<\/span>\s*<strong data-user-lifestyle>/);
+  assert.match(profileMarkup, /<span>Main daily activity<\/span>\s*<strong data-user-activity>/);
+  assert.match(profileMarkup, /<span>Lifestyle<\/span>\s*<strong data-summary-lifestyle>/);
+  assert.match(profileEditMarkup, /<span>Main daily activity<\/span>[\s\S]*?<option value="">Not selected<\/option>/);
+  assert.match(profileEditMarkup, /<strong data-user-lifestyle>Not selected<\/strong>/);
+  assert.match(profileMarkup, /Your bio and personal tags describe you on your profile/);
+  assert.match(profileMarkup, /Lifestyle and weather preferences inform supported guidance/);
+  assert.match(fs.readFileSync(path.join(root, "onboarding/activity.html"), "utf8"), /What best describes your lifestyle\?/);
+  assert.match(settings, /primary location, main daily activity, and profile details/);
+  assert.match(profileMarkup, /<span class="info-label">Device time zone<\/span>/);
+  assert.match(profileMarkup, /data-user-timezone>Device time zone unavailable/);
+  assert.doesNotMatch(profileMarkup, /Europe\/Vilnius|GMT\+2/);
+  assert.doesNotMatch(fs.readFileSync(path.join(root, "scripts/auth.js"), "utf8"), /Europe\/Vilnius/);
+  assert.match(profileMarkup, /Notification preferences, including quiet hours, are saved\. Email and push delivery are not currently configured\./);
+  assert.match(profileMarkup, /Clima-generated advisories are available in the app[\s\S]*not official emergency warnings\./);
+  assert.doesNotMatch(profileMarkup, /critical alerts? (?:will|can) still be received during quiet hours/i);
 
   const navFiles = [
     "app.html", "assistant-chat.html", "recommendations.html", "profile.html",

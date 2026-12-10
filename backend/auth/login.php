@@ -3,59 +3,81 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/../helpers/response.php';
+require_once __DIR__ . '/../helpers/auth_security.php';
 require_once __DIR__ . '/../helpers/user.php';
-require_once __DIR__ . '/../helpers/login_attempts.php';
 require_once __DIR__ . '/../config/dbconnection.php';
 
 try {
-    requirePost();
-    startClimaSession();
-    $data = readJsonBody();
+    climaAuthValidateRequestMetadata($_SERVER);
+    // Count each same-origin sign-in request before parsing or looking up an account.
+    $pdo = climaAuthGetLoginRateLimitedPdo();
+    $data = climaAuthReadRequestBody();
 
-    $email = strtolower(trim((string) ($data['email'] ?? '')));
-    $password = (string) ($data['password'] ?? '');
-
-    if (!filter_var($email, FILTER_VALIDATE_EMAIL) || $password === '') {
+    $email = $data['email'] ?? null;
+    $password = $data['password'] ?? null;
+    if (!is_string($email) || !is_string($password)) {
         jsonResponse(['error' => 'Email or password is incorrect.'], 422);
     }
 
-    $pdo = getPDO();
-    $accountHash = hash('sha256', 'login-account:' . $email);
+    $email = strtolower(trim($email));
 
-    if (climaLoginIsBlocked($pdo, $accountHash)) {
-        jsonResponse([
-            'error' => 'Too many unsuccessful sign-in attempts. Please wait 15 minutes and try again.'
-        ], 429);
+    if (strlen($email) > 190 || strlen($password) > 1024 || !filter_var($email, FILTER_VALIDATE_EMAIL) || $password === '') {
+        jsonResponse(['error' => 'Email or password is incorrect.'], 422);
     }
 
+    // Apply account-and-IP plus distributed-account limits before password hashing.
+    climaAuthConsumeLoginAccountLimits($pdo, $email);
+
     $stmt = $pdo->prepare(
-        'SELECT id, password_hash
+        'SELECT id, password_hash, session_version
          FROM users
          WHERE email = ?
          LIMIT 1'
     );
     $stmt->execute([$email]);
     $user = $stmt->fetch();
+    $storedHash = $user && is_string($user['password_hash'] ?? null)
+        ? $user['password_hash']
+        : null;
+    $passwordMatches = climaLoginPasswordMatches($password, $storedHash);
 
-    if (!$user || !password_verify($password, $user['password_hash'])) {
-        if (climaRecordFailedLogin($pdo, $accountHash)) {
-            jsonResponse([
-                'error' => 'Too many unsuccessful sign-in attempts. Please wait 15 minutes and try again.'
-            ], 429);
-        }
-
+    if (!$user || !$passwordMatches) {
         jsonResponse(['error' => 'Email or password is incorrect.'], 401);
     }
 
-    climaClearFailedLogins($pdo, $accountHash);
-    session_regenerate_id(true);
-    $_SESSION['user_id'] = (int) $user['id'];
+    // Successful authentication does not erase the shared IP or account windows.
+    startClimaSession();
+    climaAuthRegenerateSessionId();
+    $sessionVersion = filter_var($user['session_version'] ?? null, FILTER_VALIDATE_INT, [
+        'options' => ['min_range' => 1],
+    ]);
+    if ($sessionVersion === false) {
+        throw new RuntimeException('Authenticated account session metadata is unavailable.');
+    }
+    climaInitializeAuthenticatedSession((int) $user['id'], $sessionVersion);
 
     jsonResponse([
         'message' => 'Login successful.',
         'user' => fetchUserPayload($pdo, (int) $user['id']),
     ]);
 } catch (Throwable $error) {
-    error_log($error->getMessage());
+    if ($error instanceof ClimaAuthRequestException) {
+        if ($error->httpStatus === 405) {
+            header('Allow: POST');
+        }
+        jsonResponse(['error' => $error->getMessage()], $error->httpStatus);
+    }
+
+    if ($error instanceof ClimaAuthProtectionException) {
+        climaAuthLogFailure('login_protection', $error);
+        jsonResponse(['error' => 'Sign-in protection is temporarily unavailable. Please try again.'], 503);
+    }
+
+    if ($error instanceof ClimaApiProtectionException) {
+        climaAuthLogFailure('login_configuration', $error);
+        jsonResponse(['error' => 'Sign-in protection is temporarily unavailable. Please try again.'], 503);
+    }
+
+    climaAuthLogFailure('login', $error);
     jsonResponse(['error' => 'Could not sign in. Please try again.'], 500);
 }

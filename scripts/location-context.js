@@ -2,6 +2,8 @@
   "use strict";
 
   const ACTIVE_LOCATION_KEY = "climaActiveLocation";
+  const ACTIVE_LOCATION_USER_KEY = "climaActiveLocationUserId";
+  const ACCOUNT_STATE_USER_KEY = "climaAccountStateUserId";
   const CITY_PATTERN = /^[\p{L}\p{M}\p{Zs}.'’-]+$/u;
   const MAX_CITY_LENGTH = 60;
 
@@ -22,6 +24,18 @@
     return Number.isFinite(number) && number >= minimum && number <= maximum
       ? number
       : null;
+  }
+
+  function normalizeUserId(user) {
+    const rawId = user && user.id;
+    if (typeof rawId === "number" && Number.isSafeInteger(rawId) && rawId > 0) {
+      return String(rawId);
+    }
+    if (typeof rawId === "string" && /^[1-9]\d*$/.test(rawId)) {
+      const numericId = Number(rawId);
+      return Number.isSafeInteger(numericId) ? String(numericId) : null;
+    }
+    return null;
   }
 
   function unavailable(source, display = "Selected location") {
@@ -77,9 +91,32 @@
   }
 
   function resolve(user, storage = window.sessionStorage) {
+    const currentUserId = normalizeUserId(user);
+    try {
+      const browserAccountId = window.localStorage?.getItem(ACCOUNT_STATE_USER_KEY);
+      if (browserAccountId != null && currentUserId !== browserAccountId) {
+        // This also invalidates response checks as soon as another tab changes accounts.
+        return unavailable("active", "Account changed");
+      }
+    } catch {
+      // The server session remains authoritative; account-scoped active state is checked below.
+    }
+
     let raw;
     try {
       raw = storage.getItem(ACTIVE_LOCATION_KEY);
+      if (raw !== null) {
+        const ownerUserId = storage.getItem(ACTIVE_LOCATION_USER_KEY);
+
+        // A tab can outlive a logout, so active locations must belong to the authenticated user.
+        if (!currentUserId || ownerUserId !== currentUserId) {
+          storage.removeItem(ACTIVE_LOCATION_KEY);
+          storage.removeItem(ACTIVE_LOCATION_USER_KEY);
+          raw = null;
+        }
+      } else if (storage.getItem(ACTIVE_LOCATION_USER_KEY) !== null) {
+        storage.removeItem(ACTIVE_LOCATION_USER_KEY);
+      }
     } catch {
       // If active state cannot be read, using a different profile city could mislead the user.
       return unavailable("active");
@@ -181,6 +218,29 @@
     return stored;
   }
 
+  function storeActiveLocation(location, user, storage = window.sessionStorage, resolved = {}) {
+    const ownerUserId = normalizeUserId(user);
+    const stored = toStoredActive(location, resolved);
+    if (!ownerUserId || !stored) return false;
+
+    try {
+      const browserAccountId = window.localStorage?.getItem(ACCOUNT_STATE_USER_KEY);
+      if (browserAccountId != null && browserAccountId !== ownerUserId) return false;
+      storage.setItem(ACTIVE_LOCATION_KEY, JSON.stringify(stored));
+      storage.setItem(ACTIVE_LOCATION_USER_KEY, ownerUserId);
+      return true;
+    } catch {
+      // Remove a partial write so it cannot be mistaken for another user's selection.
+      try {
+        storage.removeItem(ACTIVE_LOCATION_KEY);
+        storage.removeItem(ACTIVE_LOCATION_USER_KEY);
+      } catch {
+        // The resolver will fail safely if browser storage is unavailable.
+      }
+      return false;
+    }
+  }
+
   window.ClimaLocation = Object.freeze({
     resolve,
     buildActiveLocation,
@@ -189,8 +249,10 @@
     weatherParams,
     recommendationPayload,
     toStoredActive,
+    storeActiveLocation,
     isValidCity,
     normalizeCoordinate,
     ACTIVE_LOCATION_KEY,
+    ACTIVE_LOCATION_USER_KEY,
   });
 })();

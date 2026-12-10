@@ -37,6 +37,7 @@ import unittest
 import sys
 import os
 from datetime import date, timedelta
+from unittest.mock import patch
 
 # Add project root to path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
@@ -46,6 +47,7 @@ from backend.python.assistant_engine import (
     resolve_forecast_date,
     extract_explicit_weather_location,
 )
+from backend.python import assistant_engine as assistant_engine_module
 
 
 class TestAssistantEngine(unittest.TestCase):
@@ -92,7 +94,7 @@ class TestAssistantEngine(unittest.TestCase):
             },
         ]
         self.base_user = {
-            "activity": "Walking",
+            "activity": "",
             "preferences": {
                 "assistantTone": ["Friendly Tone"],
                 "clothingStyle": ["Warm Clothing"],
@@ -136,6 +138,19 @@ class TestAssistantEngine(unittest.TestCase):
             "user": self.base_user,
             "history": history,
         })
+
+    @staticmethod
+    def history_record(prompt, result):
+        """Mirror the optional snapshots chat.php stores for one historical exchange."""
+        weather_context = {"location": result.get("location", "")}
+        for field in ("recommendation_cards", "weather_summary", "assistant_context"):
+            if field in result:
+                weather_context[field] = result[field]
+        return {
+            "prompt": prompt,
+            "response": result.get("reply", ""),
+            "weather_context": weather_context,
+        }
 
     # 1. Current Weather Intent
     def test_01_current_weather_intent(self):
@@ -438,7 +453,7 @@ class TestAssistantEngine(unittest.TestCase):
         })
         self.assertEqual(result["intent"], "rain")
 
-    # Existing forecast data may answer a named day, but the engine must not invent a date or value.
+    # Acknowledgments do not break a date-only rain follow-up; the same topic uses the selected weekday row.
     def test_23_named_day_follow_up_after_acknowledgment_uses_supplied_forecast(self):
         result = process_assistant_request({
             "prompt": "And Saturday?",
@@ -452,9 +467,9 @@ class TestAssistantEngine(unittest.TestCase):
                 {"prompt": "Thank you", "response": "You're welcome."},
             ],
         })
-        self.assertEqual(result["intent"], "forecast")
+        self.assertEqual(result["intent"], "rain")
         self.assertIn("saturday", result["reply"].lower())
-        self.assertIn("7°C", result["reply"])
+        self.assertIn("0%", result["reply"])
 
     # Acknowledgments work without history or a selected location.
     def test_24_acknowledgment_without_history_or_location(self):
@@ -643,10 +658,10 @@ class TestAssistantEngine(unittest.TestCase):
             "locationLocalDate": "2026-11-19",
             "user": self.base_user,
         })
-        self.assertIn("rain probability", missing_probability["reply"].lower())
+        self.assertIn("rain-specific evidence", missing_probability["reply"].lower())
         self.assertNotIn("rain probability is 0%", missing_probability["reply"].lower())
         self.assertIn("0%", zero_probability["reply"])
-        self.assertIn("rain looks unlikely", zero_probability["reply"].lower())
+        self.assertIn("0%, so rain is not indicated", zero_probability["reply"].lower())
 
     # 37. An undated rain question continues to use current-weather behavior.
     def test_37_rain_question_without_date_uses_current_weather(self):
@@ -866,7 +881,7 @@ class TestAssistantEngine(unittest.TestCase):
             [{"prompt": "Will it rain tomorrow?", "response": "Tomorrow's rain outlook."}],
             forecast=forecast,
         )
-        self.assertIn("rain probability", result["reply"].lower())
+        self.assertIn("rain-specific evidence", result["reply"].lower())
         self.assertNotIn("no significant rain", result["reply"].lower())
 
     # 55. The current request's location and forecast are authoritative over history text.
@@ -909,7 +924,7 @@ class TestAssistantEngine(unittest.TestCase):
             [{"prompt": "What is the forecast tomorrow?", "response": "Tomorrow's forecast."}],
         )
         self.assertEqual(result["intent"], "clothing")
-        self.assertIn("forecast suggests light rain", result["reply"].lower())
+        self.assertIn("forecast shows light rain", result["reply"].lower())
         self.assertIn("extra warm layer", result["reply"].lower())
         self.assertIn("umbrella", result["reply"].lower())
         self.assertNotIn("5°C", result["reply"])
@@ -1031,7 +1046,7 @@ class TestAssistantEngine(unittest.TestCase):
         self.assertIn("tomorrow", result["reply"].lower())
         self.assertIn("light rain", result["reply"].lower())
         self.assertIn("high of 12°c", result["reply"].lower())
-        self.assertIn("75% chance of rain", result["reply"].lower())
+        self.assertIn("highest reported chance of rain across the available three-hour forecast intervals is 75%", result["reply"].lower())
         self.assertIn("sensitive to cold", result["reply"].lower())
         self.assertIn("umbrella", result["reply"].lower())
         self.assertNotIn("daily summaries", result["reply"].lower())
@@ -1049,7 +1064,7 @@ class TestAssistantEngine(unittest.TestCase):
             "user": self.base_user,
         })
         self.assertIn("forecast", result["reply"].lower())
-        self.assertIn("100% chance of rain", result["reply"].lower())
+        self.assertIn("highest reported chance of rain across the available three-hour forecast intervals is 100%", result["reply"].lower())
         self.assertNotIn("guaranteed", result["reply"].lower())
         self.assertNotIn("will definitely", result["reply"].lower())
 
@@ -1123,22 +1138,25 @@ class TestAssistantEngine(unittest.TestCase):
             "user": self.base_user,
         })
         self.assertIn("0%", result["reply"])
-        self.assertIn("rain looks unlikely", result["reply"].lower())
+        self.assertIn("0%, so rain is not indicated", result["reply"].lower())
         self.assertNotIn("wasn't provided", result["reply"].lower())
 
     # 71. An explicit date routes a general weather question to its exact forecast row.
     def test_71_explicit_today_weather_uses_today_forecast_not_current_observations(self):
+        forecast = self.contextual_forecast()
+        forecast[0]["temp"] = 4
         result = process_assistant_request({
             "prompt": "What's the weather like today?",
             "location": self.base_location,
             "weather": self.base_weather,
-            "forecast": self.contextual_forecast(),
+            "forecast": forecast,
             "locationLocalDate": "2026-11-19",
             "user": self.base_user,
         })
         self.assertEqual(result["intent"], "forecast")
         self.assertIn("today", result["reply"].lower())
         self.assertIn("6°C", result["reply"])
+        self.assertIn("near 4°c", result["reply"].lower())
         self.assertNotIn("5°C", result["reply"])
 
     # 72. A general current-weather answer adds existing personalized advice without listing unrelated measurements.
@@ -1189,7 +1207,7 @@ class TestAssistantEngine(unittest.TestCase):
             "user": self.base_user,
         })
         self.assertEqual(result["intent"], "clothing")
-        self.assertIn("forecast suggests overcast clouds", result["reply"].lower())
+        self.assertIn("forecast shows overcast clouds", result["reply"].lower())
         self.assertIn("high of 8°c", result["reply"].lower())
         self.assertIn("extra warm layer", result["reply"].lower())
         self.assertIn("rain alerts", result["reply"].lower())
@@ -1272,7 +1290,7 @@ class TestAssistantEngine(unittest.TestCase):
             "locationLocalDate": "2026-11-19",
             "user": self.base_user,
         })
-        self.assertIn("reliable rain probability", result["reply"].lower())
+        self.assertIn("rain-specific evidence", result["reply"].lower())
         self.assertNotIn("0%", result["reply"])
 
     # 81. A precipitation probability without a rain condition is not presented as a rain measurement.
@@ -1284,9 +1302,10 @@ class TestAssistantEngine(unittest.TestCase):
             "locationLocalDate": "2026-11-19",
             "user": self.base_user,
         })
-        self.assertIn("55% chance of precipitation", result["reply"].lower())
+        self.assertIn("highest reported precipitation chance across the available three-hour forecast intervals is 55%", result["reply"].lower())
         self.assertNotIn("55% chance of rain", result["reply"].lower())
-        self.assertIn("umbrella", result["reply"].lower())
+        self.assertNotIn("umbrella", result["reply"].lower())
+        self.assertNotIn("recommendation_cards", result)
 
     # 82. A reported rain amount can support a cautious umbrella recommendation when probability is absent.
     def test_82_reported_rain_amount_can_support_precaution_without_inventing_probability(self):
@@ -1319,7 +1338,7 @@ class TestAssistantEngine(unittest.TestCase):
         })
         self.assertIn("2°C", result["reply"])
         self.assertNotIn("14°C", result["reply"])
-        self.assertIn("umbrella", result["reply"].lower())
+        self.assertNotIn("umbrella", result["reply"].lower())
 
     # 84. A temperature-only dated follow-up does not repeat broader clothing or rain advice.
     def test_84_temperature_follow_up_stays_focused_after_personalized_forecast(self):
@@ -1417,9 +1436,9 @@ class TestAssistantEngine(unittest.TestCase):
         })
 
         reply = result["reply"].lower()
-        self.assertIn("75% chance of rain in the forecast", reply)
+        self.assertIn("highest reported chance of rain across the available three-hour forecast intervals is 75%", reply.lower())
         self.assertEqual(reply.count("75%"), 1)
-        self.assertIn("around 0.9 mm expected", reply)
+        self.assertIn("reported rainfall total across the three-hour forecast intervals is 0.9 mm", reply)
         self.assertNotIn("the forecast also gives", reply)
         self.assertNotIn("precipitation is possible in the forecast", reply)
         self.assertNotIn("guaranteed", reply)
@@ -1571,7 +1590,9 @@ class TestAssistantEngine(unittest.TestCase):
             "type": "current_observation", "date": "2026-11-19", "label": "today"
         })
         self.assertEqual(card["location"]["city"], "Klaipėda")
-        self.assertEqual(card["items"][0], {"category": "outerwear", "label": "a warm jacket"})
+        self.assertEqual(card["items"][0], {
+            "category": "outerwear", "label": "a warm jacket", "visual_id": "warm_jacket"
+        })
         self.assertIn("cold sensitivity", card["reason"].lower())
 
     # 98. Future clothing cards retain the resolver's exact forecast date and row.
@@ -1611,6 +1632,9 @@ class TestAssistantEngine(unittest.TestCase):
         self.assertEqual(card["date_context"]["type"], "current_observation")
         self.assertEqual(card["title"], "Umbrella recommended")
         self.assertIn("saved weather focus", card["reason"].lower())
+        self.assertEqual(card["items"], [
+            {"category": "accessory", "label": "an umbrella", "visual_id": "umbrella"}
+        ])
 
     # 100. Future rain cards use forecast data and preserve the local resolved date.
     def test_100_future_rain_card_uses_exact_forecast_date(self):
@@ -1628,9 +1652,10 @@ class TestAssistantEngine(unittest.TestCase):
         self.assertEqual(card["date_context"]["type"], "forecast")
         self.assertEqual(card["date_context"]["date"], "2026-11-20")
         self.assertIn("forecast", result["reply"].lower())
-        self.assertIn("75% chance of rain", result["reply"].lower())
+        self.assertIn("highest reported chance of rain across the available three-hour forecast intervals is 75%", result["reply"].lower())
         self.assertIn(card["description"], result["reply"])
         self.assertEqual(card["title"], "Rain focus active")
+        self.assertEqual(card["items"][0]["visual_id"], "umbrella")
 
     # 101. Outdoor cards are returned only after the existing required-measurement checks pass.
     def test_101_supported_outdoor_question_includes_one_outdoor_card(self):
@@ -1810,6 +1835,779 @@ class TestAssistantEngine(unittest.TestCase):
             "success", "intent", "reply", "location"
         })
         self.assertNotIn("recommendation_cards", result)
+
+    # 109. A date-only follow-up keeps a clothing topic and selects the exact future row.
+    def test_109_clothing_topic_is_preserved_by_date_only_follow_up(self):
+        history = [{
+            "prompt": "What should I wear today?",
+            "response": "Today in Klaipėda, wear a warm jacket because you are sensitive to cold.",
+        }]
+        result = self.run_contextual_follow_up("What about tomorrow?", history)
+
+        self.assertEqual(result["intent"], "clothing")
+        card = next(card for card in result["recommendation_cards"] if card["category"] == "clothing")
+        self.assertEqual(card["date_context"]["date"], "2026-11-20")
+        self.assertIn("tomorrow", result["reply"].lower())
+        self.assertTrue(any("warm jacket" in item["label"] for item in card["items"]))
+        self.assertNotIn("5°C", result["reply"])
+
+    # 110. Rain remains the topic when only the requested date changes.
+    def test_110_rain_topic_is_preserved_by_date_only_follow_up(self):
+        result = self.run_contextual_follow_up(
+            "And tomorrow?",
+            [{"prompt": "Will it rain today?", "response": "Today's rain outlook is available."}],
+        )
+
+        self.assertEqual(result["intent"], "rain")
+        self.assertEqual(result["recommendation_cards"][0]["category"], "rain")
+        self.assertEqual(result["recommendation_cards"][0]["date_context"]["date"], "2026-11-20")
+        self.assertIn("highest reported chance of rain across the available three-hour forecast intervals is 75%", result["reply"].lower())
+
+    # 111. General dated weather questions continue as forecasts rather than recommendation topics.
+    def test_111_general_weather_date_follow_up_remains_a_forecast(self):
+        result = self.run_contextual_follow_up(
+            "What about tomorrow?",
+            [{"prompt": "What's the weather today?", "response": "Today's weather summary."}],
+        )
+
+        self.assertEqual(result["intent"], "forecast")
+        self.assertIn("high of 12°C", result["reply"])
+        self.assertNotIn("5°C", result["reply"])
+
+    # 112. Inheriting outdoor intent does not add unsupported future outdoor advice.
+    def test_112_outdoor_date_follow_up_remains_unavailable_for_future(self):
+        result = self.run_contextual_follow_up(
+            "What about tomorrow?",
+            [{"prompt": "Is it suitable for outdoor activities today?", "response": "Outdoor plans look suitable."}],
+        )
+
+        self.assertEqual(result["intent"], "outdoor")
+        self.assertIn("current weather observations", result["reply"].lower())
+        self.assertNotIn("recommendation_cards", result)
+        self.assertNotIn("5°C", result["reply"])
+
+    # 113. Contextual explanations cite the original reply and never substitute new live weather.
+    def test_113_clothing_why_uses_original_reply_after_location_change(self):
+        original = process_assistant_request({
+            "prompt": "What should I wear?",
+            "location": self.base_location,
+            "weather": self.base_weather,
+            "locationLocalDate": "2026-11-19",
+            "user": self.base_user,
+        })
+        berlin = {"available": True, "city": "Berlin", "display": "Berlin, Germany"}
+        explanation = process_assistant_request({
+            "prompt": "Why?",
+            "location": berlin,
+            "weather": {"available": True, "temperature": 27, "feelsLike": 29},
+            "user": self.base_user,
+            "history": [{"prompt": "What should I wear?", "response": original["reply"]}],
+        })
+
+        self.assertEqual(explanation["intent"], "explanation")
+        self.assertIn("don't have enough of the original weather details", explanation["reply"].lower())
+        self.assertNotIn("27°C", explanation["reply"])
+        self.assertNotIn("29°C", explanation["reply"])
+
+    # 114. Rain explanations after an acknowledgment retain the relevant earlier answer.
+    def test_114_rain_why_skips_acknowledgment_and_uses_prior_rain_context(self):
+        rain_reply = "Tomorrow in Klaipėda, the forecast shows a 75% chance of rain."
+        result = self.run_contextual_follow_up(
+            "Why is that?",
+            [
+                {"prompt": "Will it rain tomorrow?", "response": rain_reply},
+                {"prompt": "Thanks!", "response": "You're welcome."},
+            ],
+        )
+
+        self.assertEqual(result["intent"], "explanation")
+        self.assertIn("don't have enough of the original weather details", result["reply"].lower())
+        self.assertNotIn(rain_reply, result["reply"])
+
+    # 115. Outdoor explanations use the original rule assessment where it is present.
+    def test_115_outdoor_why_uses_prior_activity_assessment(self):
+        original = process_assistant_request({
+            "prompt": "Is it suitable for outdoor activities today?",
+            "location": self.base_location,
+            "weather": self.base_weather,
+            "locationLocalDate": "2026-11-19",
+            "user": self.base_user,
+        })
+        result = self.run_contextual_follow_up(
+            "Why did you recommend that?",
+            [{"prompt": "Is it suitable for outdoor activities today?", "response": original["reply"]}],
+        )
+
+        self.assertEqual(result["intent"], "explanation")
+        self.assertIn("outdoor rule used this assessment", result["reply"].lower())
+        self.assertIn("student lifestyle", result["reply"].lower())
+        self.assertNotIn("walking as your main daily activity", result["reply"].lower())
+        self.assertIn("wind", result["reply"].lower())
+
+    # 116. Legacy forecast prose cannot provide the absolute date or original measurements.
+    def test_116_legacy_forecast_explanation_does_not_infer_date_from_prose(self):
+        original = self.run_contextual_follow_up(
+            "What should I wear tomorrow?", [],
+        )
+        changed_location = {"available": True, "city": "Berlin", "display": "Berlin, Germany"}
+        result = process_assistant_request({
+            "prompt": "Why is that recommendation suitable?",
+            "location": changed_location,
+            "weather": {"available": True, "temperature": 24},
+            "user": self.base_user,
+            "history": [{"prompt": "What should I wear tomorrow?", "response": original["reply"]}],
+        })
+
+        self.assertEqual(result["intent"], "explanation")
+        self.assertIn("don't have enough of the original weather details", result["reply"].lower())
+        self.assertNotIn("tomorrow", result["reply"].lower())
+        self.assertNotIn("24°C", result["reply"])
+
+    # 117. Explicit topic switches take precedence over a previously inherited topic.
+    def test_117_explicit_rain_topic_overrides_prior_clothing_topic(self):
+        result = self.run_contextual_follow_up(
+            "Will it rain tomorrow?",
+            [{"prompt": "What should I wear today?", "response": "A warm jacket may help."}],
+        )
+
+        self.assertEqual(result["intent"], "rain")
+        self.assertEqual(result["recommendation_cards"][0]["category"], "rain")
+
+    # 118. An unrelated turn prevents a date-only follow-up from inheriting older clothing context.
+    def test_118_unrelated_turn_stops_date_only_context_inheritance(self):
+        history = [
+            {"prompt": "What should I wear today?", "response": "Wear a warm jacket."},
+            {"prompt": "Tell me a joke.", "response": "I can help with weather questions."},
+        ]
+        self.assertEqual(classify_intent("What about tomorrow?", history), "forecast")
+
+    # 119. A changed active location supplies the new exact forecast record and card identity.
+    def test_119_date_only_follow_up_uses_current_location_and_current_forecast(self):
+        berlin = {"available": True, "city": "Berlin", "display": "Berlin, Germany"}
+        berlin_forecast = [{
+            "date": "2026-11-21", "highTemp": 8, "lowTemp": 1,
+            "condition": "Rain", "description": "light rain", "pop": 75,
+        }]
+        result = process_assistant_request({
+            "prompt": "And tomorrow?",
+            "location": berlin,
+            "weather": self.base_weather,
+            "forecast": berlin_forecast,
+            "locationLocalDate": "2026-11-20",
+            "user": self.base_user,
+            "history": [{
+                "prompt": "Will it rain tomorrow in Klaipėda?",
+                "response": "Tomorrow in Klaipėda, rain is possible.",
+            }],
+        })
+
+        self.assertEqual(result["intent"], "rain")
+        self.assertEqual(result["location"], "Berlin, Germany")
+        self.assertEqual(result["recommendation_cards"][0]["location"]["city"], "Berlin")
+        self.assertEqual(result["recommendation_cards"][0]["date_context"]["date"], "2026-11-21")
+        self.assertNotIn("Klaipėda", result["reply"])
+
+    # 124. An acknowledgment between clothing and a date-only follow-up keeps the clothing topic.
+    def test_124_acknowledgment_does_not_break_date_only_clothing_context(self):
+        result = self.run_contextual_follow_up(
+            "What about tomorrow?",
+            [
+                {"prompt": "What should I wear today?", "response": "Today, a warm jacket may help."},
+                {"prompt": "Thanks!", "response": "You're welcome."},
+            ],
+        )
+
+        self.assertEqual(result["intent"], "clothing")
+        self.assertTrue(any(card["category"] == "clothing" for card in result["recommendation_cards"]))
+        self.assertEqual(
+            next(card for card in result["recommendation_cards"] if card["category"] == "clothing")["date_context"]["date"],
+            "2026-11-20",
+        )
+
+    # 125. An advisory explanation refers to the previous Clima check, not newly loaded readings.
+    def test_125_alert_explanation_uses_prior_local_check(self):
+        original = process_assistant_request({
+            "prompt": "Are there any weather alerts?",
+            "location": self.base_location,
+            "weather": self.base_weather,
+            "user": self.base_user,
+        })
+        result = process_assistant_request({
+            "prompt": "Why is that warning shown?",
+            "location": self.base_location,
+            "weather": dict(self.base_weather, temperature=40),
+            "user": self.base_user,
+            "history": [{"prompt": "Are there any weather alerts?", "response": original["reply"]}],
+        })
+
+        self.assertEqual(result["intent"], "explanation")
+        self.assertIn("not an official warning", result["reply"].lower())
+        self.assertNotIn("40°C", result["reply"])
+
+    # 126. A follow-up after an unresolved explicit-city request cannot fall back to another active city.
+    def test_126_unresolved_city_clarification_blocks_active_location_substitution(self):
+        history = [{
+            "prompt": "What is the weather in Nantes today?",
+            "response": (
+                "I currently have weather information for Klaipėda, Lithuania. "
+                "To check Nantes, please select Nantes as your active location first."
+            ),
+        }]
+        klaipeda_follow_up = process_assistant_request({
+            "prompt": "And tomorrow?",
+            "location": self.base_location,
+            "weather": self.base_weather,
+            "forecast": self.contextual_forecast(),
+            "locationLocalDate": "2026-11-19",
+            "user": self.base_user,
+            "history": history,
+        })
+        nantes = {"available": True, "city": "Nantes", "country": "France", "display": "Nantes, France"}
+        nantes_follow_up = process_assistant_request({
+            "prompt": "And tomorrow?",
+            "location": nantes,
+            "weather": self.base_weather,
+            "forecast": [{
+                "date": "2026-11-21", "temp": 8, "highTemp": 11, "lowTemp": 6,
+                "condition": "Clouds", "description": "broken clouds", "pop": 0,
+            }],
+            "locationLocalDate": "2026-11-20",
+            "user": self.base_user,
+            "history": history,
+        })
+
+        self.assertIn("select Nantes", klaipeda_follow_up["reply"])
+        self.assertNotIn("5°C", klaipeda_follow_up["reply"])
+        self.assertEqual(nantes_follow_up["location"], "Nantes, France")
+        self.assertIn("high of 11°C", nantes_follow_up["reply"])
+        self.assertEqual(nantes_follow_up["recommendation_cards"][0]["location"]["city"], "Nantes")
+
+    # 127. Topic and exact forecast date survive the acknowledgement and explanation bridge turns.
+    def test_127_weather_topic_survives_acknowledgment_and_why_before_tomorrow(self):
+        cases = (
+            ("Is it suitable for outdoor activities today?", "outdoor"),
+            ("What should I wear today?", "clothing"),
+            ("Will it rain today?", "rain"),
+            ("What's the weather like today?", "forecast"),
+        )
+        forecast = self.contextual_forecast()
+
+        for opening_prompt, expected_intent in cases:
+            with self.subTest(opening_prompt=opening_prompt):
+                original = process_assistant_request({
+                    "prompt": opening_prompt,
+                    "location": self.base_location,
+                    "weather": self.base_weather,
+                    "forecast": forecast,
+                    "locationLocalDate": "2026-11-19",
+                    "user": self.base_user,
+                })
+                history = [self.history_record(opening_prompt, original)]
+                acknowledgment = process_assistant_request({
+                    "prompt": "Thanks!",
+                    "location": self.base_location,
+                    "user": self.base_user,
+                    "history": history,
+                })
+                history.append(self.history_record("Thanks!", acknowledgment))
+                explanation = process_assistant_request({
+                    "prompt": "Why?",
+                    "location": self.base_location,
+                    "user": self.base_user,
+                    "history": history,
+                })
+                history.append(self.history_record("Why?", explanation))
+                follow_up = process_assistant_request({
+                    "prompt": "What about tomorrow?",
+                    "location": self.base_location,
+                    "weather": self.base_weather,
+                    "forecast": forecast,
+                    "locationLocalDate": "2026-11-19",
+                    "user": self.base_user,
+                    "history": history,
+                })
+
+                self.assertEqual(follow_up["intent"], expected_intent)
+                self.assertEqual(
+                    follow_up.get("assistant_context", {}).get("date_context", {}).get("date"),
+                    "2026-11-20",
+                )
+                if expected_intent == "outdoor":
+                    self.assertIn("current weather observations", follow_up["reply"].lower())
+                    self.assertNotIn("recommendation_cards", follow_up)
+                elif expected_intent == "clothing":
+                    self.assertIn("tomorrow", follow_up["reply"].lower())
+                    self.assertIn("6°C", follow_up["reply"])
+                    self.assertIn("12°C", follow_up["reply"])
+                elif expected_intent == "rain":
+                    self.assertIn("highest reported chance of rain across the available three-hour forecast intervals is 75%", follow_up["reply"].lower())
+                else:
+                    self.assertIn("high of 12°C", follow_up["reply"])
+                    self.assertNotIn("5°C", follow_up["reply"])
+
+    # 128. Structured historical explanations use the original date and values after location/weather changes.
+    def test_128_historical_explanation_uses_saved_forecast_snapshot(self):
+        original = process_assistant_request({
+            "prompt": "What should I wear tomorrow?",
+            "location": self.base_location,
+            "weather": self.base_weather,
+            "forecast": self.contextual_forecast(),
+            "locationLocalDate": "2026-11-19",
+            "user": self.base_user,
+        })
+        self.assertIn("weather_summary", original)
+        self.assertEqual(original["weather_summary"]["records"][0]["date"], "2026-11-20")
+        berlin = {"available": True, "city": "Berlin", "display": "Berlin, Germany"}
+        explanation = process_assistant_request({
+            "prompt": "Why?",
+            "location": berlin,
+            "weather": {"available": True, "temperature": 27, "feelsLike": 29},
+            "forecast": [{"date": "2026-11-20", "highTemp": 30, "lowTemp": 24, "condition": "Clear"}],
+            "locationLocalDate": "2026-11-20",
+            "user": self.base_user,
+            "history": [self.history_record("What should I wear tomorrow?", original)],
+        })
+
+        self.assertIn("saved forecast for 20 nov 2026", explanation["reply"].lower())
+        self.assertIn("temperature is 9°C", explanation["reply"])
+        self.assertIn("cold sensitivity", explanation["reply"].lower())
+        self.assertNotIn("27°C", explanation["reply"])
+        self.assertNotIn("30°C", explanation["reply"])
+        self.assertEqual(
+            explanation["assistant_context"]["weather_summary"]["records"][0]["date"],
+            "2026-11-20",
+        )
+
+        history_record = self.history_record("What should I wear tomorrow?", original)
+        history_record["weather_context"]["assistant_context"]["date_context"].pop("label", None)
+        restored_explanation = process_assistant_request({
+            "prompt": "Why?",
+            "location": berlin,
+            "weather": {"available": True, "temperature": 27},
+            "locationLocalDate": "2026-11-20",
+            "user": self.base_user,
+            "history": [history_record],
+        })
+        self.assertIn("saved forecast for 20 nov 2026", restored_explanation["reply"].lower())
+        self.assertNotIn("tomorrow", restored_explanation["reply"].lower())
+
+    # 129. Current summary metadata preserves zero and negative measurements without filling omissions.
+    def test_129_current_weather_summary_preserves_valid_zero_and_negative_values(self):
+        result = process_assistant_request({
+            "prompt": "What's the weather like right now?",
+            "location": self.base_location,
+            "weather": {
+                "available": True,
+                "temperature": 0,
+                "feelsLike": -2,
+                "condition": "Clouds",
+                "windSpeed": 0,
+                "humidity": None,
+            },
+            "user": self.base_user,
+        })
+
+        self.assertEqual(result["success"], True)
+        self.assertEqual(result["intent"], "current_weather")
+        self.assertIsInstance(result["reply"], str)
+        values = {item["type"]: item["value"] for item in result["weather_summary"]["measurements"]}
+        self.assertEqual(values["temperature"], 0)
+        self.assertEqual(values["feels_like"], -2)
+        self.assertEqual(values["wind_speed"], 0)
+        self.assertNotIn("humidity", values)
+
+    # 130. Rain summaries retain generic probability as precipitation, never relabel it as rain.
+    def test_130_rain_summary_keeps_generic_probability_type(self):
+        result = process_assistant_request({
+            "prompt": "Will it rain tomorrow?",
+            "location": self.base_location,
+            "forecast": [{
+                "date": "2026-11-20", "condition": "light snow", "pop": 35,
+            }],
+            "locationLocalDate": "2026-11-19",
+            "user": self.base_user,
+        })
+
+        self.assertNotIn("umbrella", result["reply"].lower())
+        measurements = result["weather_summary"]["records"][0]["measurements"]
+        self.assertIn({"type": "precipitation_probability", "value": 35}, measurements)
+        self.assertNotIn({"type": "rain_probability", "value": 35}, measurements)
+
+    # 131. Missing measurements and non-weather turns do not produce a misleading structured summary.
+    def test_131_missing_weather_and_conversational_turns_have_no_weather_summary(self):
+        missing_weather = process_assistant_request({
+            "prompt": "What's the weather like right now?",
+            "location": self.base_location,
+            "weather": {"available": True, "temperature": None},
+            "user": self.base_user,
+        })
+        acknowledgment = process_assistant_request({
+            "prompt": "Okay!",
+            "location": self.base_location,
+            "weather": self.base_weather,
+            "user": self.base_user,
+        })
+        unsupported = process_assistant_request({
+            "prompt": "Tell me a joke.",
+            "location": self.base_location,
+            "weather": self.base_weather,
+            "user": self.base_user,
+        })
+
+        self.assertNotIn("weather_summary", missing_weather)
+        self.assertNotIn("weather_summary", acknowledgment)
+        self.assertNotIn("weather_summary", unsupported)
+
+    # 120. An unavailable exact forecast date is not replaced with the current observation.
+    def test_120_missing_inherited_clothing_date_does_not_use_current_weather(self):
+        result = self.run_contextual_follow_up(
+            "What about tomorrow?",
+            [{"prompt": "What should I wear today?", "response": "Today, a warm jacket is useful."}],
+            forecast=[{"date": "2026-11-21", "highTemp": 14, "lowTemp": 8, "condition": "Clouds"}],
+        )
+
+        self.assertEqual(result["intent"], "clothing")
+        self.assertIn("matching forecast", result["reply"].lower())
+        self.assertNotIn("5°C", result["reply"])
+        self.assertNotIn("recommendation_cards", result)
+
+    # 121. Contextual explanation reports missing original text instead of using current weather.
+    def test_121_missing_original_context_produces_honest_explanation_limit(self):
+        result = process_assistant_request({
+            "prompt": "Why?",
+            "location": self.base_location,
+            "weather": self.base_weather,
+            "user": self.base_user,
+            "history": [{"prompt": "What should I wear?", "response": ""}],
+        })
+
+        self.assertEqual(result["intent"], "explanation")
+        self.assertIn("original weather details", result["reply"].lower())
+        self.assertNotIn("5°C", result["reply"])
+
+    # 122. Atmospheric explanations and both safety priorities keep their existing routes.
+    def test_122_physical_explanations_and_safety_disclaimers_keep_priority(self):
+        physical = process_assistant_request({
+            "prompt": "Why does it feel colder?",
+            "location": self.base_location,
+            "weather": self.base_weather,
+            "user": self.base_user,
+            "history": [{"prompt": "What should I wear?", "response": "Wear a jacket."}],
+        })
+        medical = self.run_contextual_follow_up(
+            "Why should I take my medication?",
+            [{"prompt": "What should I wear today?", "response": "Wear a jacket."}],
+        )
+        emergency = self.run_contextual_follow_up(
+            "Why should I evacuate?",
+            [{"prompt": "Will it rain today?", "response": "Rain is possible."}],
+        )
+
+        self.assertIn("feels like 4°C", physical["reply"])
+        self.assertEqual(medical["intent"], "medical_disclaimer")
+        self.assertEqual(emergency["intent"], "emergency_disclaimer")
+
+    # 123. General weather cards use the structured profile signal, not wording in a reason.
+    def test_123_general_weather_card_requires_explicit_profile_signal(self):
+        fabricated_keyword_reason = {
+            "title": "Warm jacket",
+            "detail": "A warm jacket may help.",
+            "reason": "A profile preference is mentioned in this ordinary reason.",
+            "items": [],
+        }
+        with patch.object(
+            assistant_engine_module,
+            "get_clothing_advice",
+            return_value=fabricated_keyword_reason,
+        ):
+            result = process_assistant_request({
+                "prompt": "What's the weather right now?",
+                "location": self.base_location,
+                "weather": self.base_weather,
+                "user": {"preferences": {"assistantTone": []}},
+            })
+
+        self.assertNotIn("recommendation_cards", result)
+
+    # 124. Today's clothing uses current readings while its optional rain card labels forecast evidence separately.
+    def test_124_current_clothing_and_same_day_rain_keep_distinct_evidence_sources(self):
+        current_weather = {
+            "available": True,
+            "temperature": 0,
+            "feelsLike": -5,
+            "condition": "Clouds",
+            "description": "light snow",
+            "humidity": 80,
+            "windSpeed": 2,
+        }
+        today_forecast = [{
+            "date": "2026-11-19", "temp": 1, "highTemp": 2, "lowTemp": 0,
+            "condition": "Rain", "description": "light rain", "pop": 50,
+        }]
+        result = process_assistant_request({
+            "prompt": "What should I wear today?",
+            "location": self.base_location,
+            "weather": current_weather,
+            "forecast": today_forecast,
+            "locationLocalDate": "2026-11-19",
+            "user": self.base_user,
+        })
+
+        values = {item["type"]: item["value"] for item in result["weather_summary"]["measurements"]}
+        self.assertEqual(values["temperature"], 0)
+        self.assertEqual(values["condition"], "Clouds")
+        self.assertNotIn("feels_like", values)
+        self.assertNotIn("light snow", [item["value"] for item in result["weather_summary"]["measurements"]])
+        card_contexts = {card["category"]: card["date_context"]["type"] for card in result["recommendation_cards"]}
+        self.assertEqual(card_contexts["clothing"], "current_observation")
+        self.assertEqual(card_contexts["rain"], "forecast")
+
+        historical = self.history_record("What should I wear today?", result)
+        explanation = process_assistant_request({
+            "prompt": "Why?",
+            "location": {"available": True, "city": "Berlin", "display": "Berlin, Germany"},
+            "weather": {"available": True, "temperature": 27, "condition": "Clear"},
+            "user": self.base_user,
+            "history": [historical],
+        })
+        self.assertIn("current observation from 19 nov 2026", explanation["reply"].lower())
+        self.assertIn("temperature is 0°C", explanation["reply"])
+        self.assertIn("cold sensitivity", explanation["reply"].lower())
+        self.assertNotIn("-5°C", explanation["reply"])
+        self.assertNotIn("light snow", explanation["reply"].lower())
+        self.assertNotIn("27°C", explanation["reply"])
+
+    # 125. Outdoor summaries use the measurements checked by the activity rule and add existing cold clothing guidance.
+    def test_125_cold_outdoor_assessment_keeps_positive_rule_and_adds_clothing_precaution(self):
+        result = process_assistant_request({
+            "prompt": "Is it good for a walk today?",
+            "location": self.base_location,
+            "weather": {
+                "available": True, "temperature": 0, "feelsLike": -5,
+                "condition": "Clouds", "description": "light snow",
+                "humidity": 80, "windSpeed": 2,
+            },
+            "locationLocalDate": "2026-11-19",
+            "user": self.base_user,
+        })
+
+        self.assertEqual(result["intent"], "outdoor")
+        self.assertIn("good for outdoor plans", result["reply"].lower())
+        self.assertIn("cold-weather clothing guidance", result["reply"].lower())
+        self.assertIn("sensitive to cold", result["reply"].lower())
+        values = {item["type"]: item["value"] for item in result["weather_summary"]["measurements"]}
+        self.assertEqual(values["temperature"], 0)
+        self.assertEqual(values["condition"], "Clouds")
+        self.assertEqual(values["wind_speed"], 2)
+        self.assertEqual(values["humidity"], 80)
+        self.assertNotIn("feels_like", values)
+        self.assertNotIn("light snow", result["reply"].lower())
+
+    # 126. Forecast clothing evidence preserves the representative value and available daily range.
+    def test_126_future_clothing_summary_labels_representative_and_range_values(self):
+        result = process_assistant_request({
+            "prompt": "What should I wear tomorrow?",
+            "location": self.base_location,
+            "weather": self.base_weather,
+            "forecast": [{
+                "date": "2026-11-20", "temp": 0, "highTemp": 4, "lowTemp": -3,
+                "coverage": "partial",
+                "condition": "Clouds", "description": "overcast clouds", "pop": 0,
+            }],
+            "locationLocalDate": "2026-11-19",
+            "user": self.base_user,
+        })
+
+        record = result["weather_summary"]["records"][0]
+        values = {item["type"]: item["value"] for item in record["measurements"]}
+        self.assertEqual(record["date"], "2026-11-20")
+        self.assertEqual(record["coverage"], "partial")
+        self.assertEqual(values["temperature"], 0)
+        self.assertEqual(values["temperature_high"], 4)
+        self.assertEqual(values["temperature_low"], -3)
+        self.assertEqual(values["condition"], "overcast clouds")
+        self.assertIn("representative forecast interval", result["reply"].lower())
+        self.assertIn("temperatures ranging from", result["reply"].lower())
+        self.assertNotIn("full local day", result["reply"].lower())
+
+    # 127. Resolved display names are used in conversation without changing city identity.
+    def test_127_reply_uses_resolved_location_display_name(self):
+        result = process_assistant_request({
+            "prompt": "What's the weather right now?",
+            "location": {"available": True, "city": "paris", "display": "Paris, France"},
+            "weather": self.base_weather,
+            "user": self.base_user,
+        })
+
+        self.assertIn("Paris, France", result["reply"])
+        self.assertNotIn("in paris.", result["reply"].lower())
+
+    # 129. Absolute weather dates have a readable display format while invalid dates are rejected.
+    def test_129_absolute_weather_dates_have_a_readable_display_format(self):
+        self.assertEqual(
+            assistant_engine_module.format_readable_weather_date("2026-11-16"),
+            "16 Nov 2026",
+        )
+        self.assertIsNone(assistant_engine_module.format_readable_weather_date("2026-02-31"))
+
+    # 132. A colder daily interval adds advice from the same existing clothing thresholds.
+    def test_132_forecast_clothing_adds_supported_outerwear_for_colder_intervals(self):
+        result = process_assistant_request({
+            "prompt": "What should I wear tomorrow?",
+            "location": self.base_location,
+            "forecast": [{
+                "date": "2026-11-20", "temp": 12, "highTemp": 13, "lowTemp": 4,
+                "coverage": "complete", "condition": "Clouds", "description": "overcast clouds",
+            }],
+            "locationLocalDate": "2026-11-19",
+            "user": {"preferences": {}},
+        })
+
+        self.assertIn("representative forecast interval near 12°c", result["reply"].lower())
+        self.assertIn("for the colder forecast periods", result["reply"].lower())
+        self.assertIn("warm jacket", result["reply"].lower())
+        self.assertNotIn("morning", result["reply"].lower())
+        clothing_card = next(card for card in result["recommendation_cards"] if card["category"] == "clothing")
+        self.assertTrue(any(item["visual_id"] == "warm_jacket" for item in clothing_card["items"]))
+
+    # 133. Partial-day clothing guidance is limited to the forecast intervals actually available.
+    def test_133_partial_forecast_clothing_does_not_claim_full_day_coverage(self):
+        result = process_assistant_request({
+            "prompt": "What should I wear tomorrow?",
+            "location": self.base_location,
+            "forecast": [{
+                "date": "2026-11-20", "temp": 12, "highTemp": 13, "lowTemp": 4,
+                "coverage": "partial", "condition": "Clouds", "description": "overcast clouds",
+            }],
+            "locationLocalDate": "2026-11-19",
+            "user": {"preferences": {}},
+        })
+
+        self.assertIn("temperatures ranging from", result["reply"].lower())
+        self.assertIn("colder available forecast intervals", result["reply"].lower())
+        self.assertIn("warm jacket", result["reply"].lower())
+        self.assertNotIn("full local day", result["reply"].lower())
+        self.assertEqual(result["weather_summary"]["records"][0]["coverage"], "partial")
+
+    # 134. A daily precipitation probability is identified as the maximum among forecast intervals.
+    def test_134_forecast_probability_is_scoped_to_three_hour_intervals(self):
+        result = process_assistant_request({
+            "prompt": "What's the forecast tomorrow?",
+            "location": self.base_location,
+            "forecast": [{
+                "date": "2026-11-20", "temp": 7, "highTemp": 9, "lowTemp": 4,
+                "coverage": "partial", "condition": "Clouds", "description": "scattered clouds",
+                "pop": 0,
+            }],
+            "locationLocalDate": "2026-11-19",
+            "user": self.base_user,
+        })
+
+        self.assertIn("highest reported three-hour probability is 0%", result["reply"].lower())
+        self.assertNotIn("chance of rain", result["reply"].lower())
+        self.assertIn("precipitation_probability", [item["type"] for item in result["weather_summary"]["records"][0]["measurements"]])
+
+    # 135. Historical explanations retain the original coverage metadata instead of consulting current forecasts.
+    def test_135_historical_explanation_preserves_partial_forecast_scope(self):
+        original = process_assistant_request({
+            "prompt": "What should I wear tomorrow?",
+            "location": self.base_location,
+            "forecast": [{
+                "date": "2026-11-20", "temp": 9, "highTemp": 10, "lowTemp": 4,
+                "coverage": "partial", "condition": "Clouds", "description": "overcast clouds",
+            }],
+            "locationLocalDate": "2026-11-19",
+            "user": self.base_user,
+        })
+        current_location = {"available": True, "city": "Berlin", "display": "Berlin, Germany"}
+        explanation = process_assistant_request({
+            "prompt": "Why?",
+            "location": current_location,
+            "history": [self.history_record("What should I wear tomorrow?", original)],
+            "user": self.base_user,
+        })
+
+        self.assertIn("temperatures ranging from 4°c to 10°c", explanation["reply"].lower())
+        self.assertIn("covers available intervals only", explanation["reply"].lower())
+        self.assertEqual(
+            explanation["assistant_context"]["weather_summary"]["records"][0]["coverage"],
+            "partial",
+        )
+
+    # 136. Outdoor explanations name lifestyle context without inventing a main activity.
+    def test_136_traveler_lifestyle_with_empty_activity_does_not_claim_walking(self):
+        result = process_assistant_request({
+            "prompt": "Is the weather suitable for outdoor activities today?",
+            "location": self.base_location,
+            "weather": {
+                "available": True,
+                "temperature": 18,
+                "condition": "Clouds",
+                "humidity": 50,
+                "windSpeed": 3,
+            },
+            "locationLocalDate": "2026-11-19",
+            "user": {"activity": "", "preferences": {"activities": ["Traveler"]}},
+        })
+
+        self.assertEqual(result["intent"], "outdoor")
+        self.assertIn("traveler lifestyle", result["reply"].lower())
+        self.assertNotIn("walking as your main daily activity", result["reply"].lower())
+
+    # 137. Missing activity and lifestyle selections are described without false personalization.
+    def test_137_missing_activity_and_lifestyle_are_not_described_as_selected(self):
+        result = process_assistant_request({
+            "prompt": "Is it good for outdoor plans today?",
+            "location": self.base_location,
+            "weather": {
+                "available": True,
+                "temperature": 18,
+                "condition": "Clouds",
+                "humidity": 50,
+                "windSpeed": 3,
+            },
+            "locationLocalDate": "2026-11-19",
+            "user": {"preferences": {"activities": []}},
+        })
+
+        self.assertEqual(result["intent"], "outdoor")
+        self.assertIn("no selected lifestyle category or main daily activity", result["reply"].lower())
+        self.assertNotIn("walking as your main daily activity", result["reply"].lower())
+
+    # 138. Today's rain answer separates a wet observation from a dry same-day forecast.
+    def test_138_today_rain_reply_and_card_distinguish_current_rain_from_zero_forecast(self):
+        result = process_assistant_request({
+            "prompt": "Will it rain today?",
+            "location": self.base_location,
+            "weather": {
+                "available": True,
+                "temperature": 7,
+                "condition": "Rain",
+                "description": "light rain",
+                "humidity": 96,
+                "windSpeed": 2.1,
+            },
+            "forecast": [{
+                "date": "2026-11-19",
+                "condition": "Clouds",
+                "description": "overcast clouds",
+                "pop": 0,
+                "rainAmount": 0,
+                "coverage": "complete",
+            }],
+            "locationLocalDate": "2026-11-19",
+            "user": {"activity": "", "preferences": {}},
+        })
+
+        self.assertEqual(result["intent"], "rain")
+        self.assertIn("for today in klaipėda", result["reply"].lower())
+        self.assertIn("rain is being observed now", result["reply"].lower())
+        self.assertIn("0%", result["reply"])
+        self.assertEqual(result["reply"].count("0%"), 1, "same-day forecast probability is stated once")
+        self.assertIn(
+            "Rain observed now; no rain indicated in the forecast",
+            result["recommendation_cards"][0]["title"],
+        )
 
 
 if __name__ == "__main__":

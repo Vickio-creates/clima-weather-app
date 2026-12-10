@@ -12,7 +12,7 @@ const savePreferencesButton = document.querySelector("button.save-preferences-bt
 const savePreferencesStatus = document.querySelector(".save-preferences-status");
 
 // Find the summary text elements on the right side of the Preferences page.
-const summaryActivities = document.querySelector("[data-summary-activities]");
+const summaryLifestyle = document.querySelector("[data-summary-lifestyle]");
 const summarySensitivities = document.querySelector("[data-summary-sensitivities]");
 const summaryClothing = document.querySelector("[data-summary-clothing]");
 const summaryAssistant = document.querySelector("[data-summary-assistant]");
@@ -247,11 +247,11 @@ if (savePreferencesButton && savePreferencesStatus) {
 
 // Update the Preferences Summary based on the selected active buttons.
 function updatePreferencesSummary() {
-    // Get selected activities and show them in the Activities summary.
+    // Show all selected lifestyle categories without reducing them to one value.
     const activityText = getSelectedPreferenceValues("activities");
     const activitySummary = activityText.join(", ");
 
-    summaryActivities.textContent = activitySummary || "None selected";
+    summaryLifestyle.textContent = activitySummary || "Not selected";
 
     // Get selected sensitivities and show them in the matching summary.
     const sensitivityText = getSelectedPreferenceValues("weatherSensitivities");
@@ -690,9 +690,91 @@ function formatProfileWeatherTime(unixTime, timezoneOffset) {
  * Extract only the city name from a saved location string like "Klaipėda, Lithuania".
  */
 function getProfileCityFromLocation(location) {
-    return String(location || "Klaipėda")
+    const savedLocation = typeof location === "string" ? location.trim() : "";
+    if (!savedLocation) return "";
+
+    const city = savedLocation
         .split(",")[0]
         .trim();
+    const validated = window.ClimaLocation?.createActiveCity(city);
+    return validated?.status === "location" ? validated.query : "";
+}
+
+const profileWeatherIconAllowlist = new Set([
+    "cloud-lightning",
+    "cloud-drizzle",
+    "cloud-rain",
+    "cloud-snow",
+    "wind",
+    "droplets",
+    "cloud-fog",
+    "cloud",
+    "sun",
+    "moon",
+    "circle-help",
+]);
+
+function getProfileWeatherIconName(condition, description = "", period = "") {
+    const text = `${condition || ""} ${description || ""}`.toLowerCase();
+    let iconName = "circle-help";
+
+    // Keep this mapping aligned with the Dashboard and use only fixed Lucide identifiers.
+    if (text.includes("thunder")) iconName = "cloud-lightning";
+    else if (text.includes("drizzle")) iconName = "cloud-drizzle";
+    else if (text.includes("rain") || text.includes("shower")) iconName = "cloud-rain";
+    else if (text.includes("snow") || text.includes("sleet")) iconName = "cloud-snow";
+    else if (text.includes("wind")) iconName = "wind";
+    else if (text.includes("mist")) iconName = "droplets";
+    else if (text.includes("fog") || text.includes("haze")) iconName = "cloud-fog";
+    else if (text.includes("cloud") || text.includes("overcast")) iconName = "cloud";
+    else if (text.includes("clear") || text.includes("sun")) {
+        iconName = period === "night" ? "moon" : "sun";
+    }
+
+    return profileWeatherIconAllowlist.has(iconName) ? iconName : "circle-help";
+}
+
+function setProfileWeatherIcon(container, condition, description = "", period = "") {
+    const existingIcon = container?.querySelector(":scope > i, :scope > svg");
+    if (!existingIcon) return;
+
+    const iconName = getProfileWeatherIconName(condition, description, period);
+    const icon = document.createElement("i");
+    icon.setAttribute("data-lucide", iconName);
+    icon.setAttribute("aria-hidden", "true");
+    if (iconName === "circle-help") {
+        icon.className = "profile-weather-icon-unavailable";
+    }
+
+    existingIcon.replaceWith(icon);
+}
+
+function showProfileWeatherUnavailable(message) {
+    document.querySelectorAll(".current-weather-summary strong").forEach((element) => {
+        element.textContent = "--°C";
+    });
+    document.querySelectorAll(".current-weather-summary p").forEach((element) => {
+        element.textContent = message;
+    });
+    document.querySelectorAll(".current-weather-summary span").forEach((element) => {
+        element.textContent = "Feels like --°C";
+    });
+    document.querySelectorAll(".weather-details-list").forEach((list) => {
+        const values = ["--", "--", "--°C", "--:--", "--:--"];
+        list.querySelectorAll("dd").forEach((element, index) => {
+            element.textContent = values[index] ?? "--";
+        });
+    });
+    document.querySelectorAll(".today-glance-list strong").forEach((element) => {
+        element.textContent = "—";
+    });
+    document.querySelectorAll(".current-weather-summary").forEach((summary) => {
+        setProfileWeatherIcon(summary, "Unknown");
+    });
+    document.querySelectorAll(".today-glance-list > div").forEach((row) => {
+        setProfileWeatherIcon(row, "Unknown");
+    });
+    if (window.lucide?.createIcons) window.lucide.createIcons();
 }
 
 /**
@@ -705,8 +787,17 @@ function getProfileCityFromLocation(location) {
 async function loadProfileWeather() {
     try {
         const user = typeof requireClimaAuth === "function" ? await requireClimaAuth() : null;
-        const primaryLocation = user?.location || "Klaipėda, Lithuania";
+        const primaryLocation = typeof user?.location === "string" ? user.location.trim() : "";
         const city = getProfileCityFromLocation(primaryLocation);
+        document.querySelectorAll("[data-profile-weather-location]").forEach((element) => {
+            element.textContent = primaryLocation
+                ? `Saved primary location: ${primaryLocation}`
+                : "No primary location set";
+        });
+        if (!city) {
+            showProfileWeatherUnavailable("Set a primary location to view its weather.");
+            return;
+        }
 
         const response = await fetch(`api.php?city=${encodeURIComponent(city)}`);
         const data = await response.json();
@@ -722,6 +813,9 @@ async function loadProfileWeather() {
         document.querySelectorAll(".current-weather-summary p").forEach((element) => {
             const description = data.description || data.condition || "Unknown";
             element.textContent = description.replace(/\b\w/g, (letter) => letter.toUpperCase());
+        });
+        document.querySelectorAll(".current-weather-summary").forEach((summary) => {
+            setProfileWeatherIcon(summary, data.condition, data.description);
         });
 
         document.querySelectorAll(".current-weather-summary span").forEach((element) => {
@@ -746,7 +840,7 @@ async function loadProfileWeather() {
             list.querySelectorAll(":scope > div").forEach((row) => {
                 const period = row.querySelector("span")?.textContent.trim().toLowerCase();
                 const forecast = data.todayGlance?.find(
-                    (item) => item.period.toLowerCase() === period
+                    (item) => typeof item?.period === "string" && item.period.toLowerCase() === period
                 );
                 const temperature = row.querySelector("strong");
 
@@ -754,9 +848,17 @@ async function loadProfileWeather() {
                     temperature.textContent =
                         forecast?.temperature == null ? "—" : `${forecast.temperature}°C`;
                 }
+                setProfileWeatherIcon(
+                    row,
+                    forecast?.condition,
+                    forecast?.description,
+                    period
+                );
             });
         });
+        if (window.lucide?.createIcons) window.lucide.createIcons();
     } catch (error) {
+        showProfileWeatherUnavailable("Weather information is unavailable right now.");
         console.error("Could not load profile weather:", error);
     }
 }

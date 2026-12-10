@@ -22,14 +22,35 @@ header('Content-Type: application/json; charset=utf-8');
 
 // Load existing core helpers
 require_once __DIR__ . '/../helpers/response.php';
+climaApplyNoStoreHeaders();
+require_once __DIR__ . '/../helpers/auth_security.php';
+require_once __DIR__ . '/../helpers/assistant_history.php';
+require_once __DIR__ . '/../helpers/assistant_recommendation_cards.php';
 require_once __DIR__ . '/../config/dbconnection.php';
 
 try {
+    $method = $_SERVER['REQUEST_METHOD'] ?? '';
+    if (!in_array($method, ['GET', 'DELETE'], true)) {
+        jsonResponse([
+            'success' => false,
+            'error' => 'Method not allowed. Supported methods: GET, DELETE.',
+        ], 405);
+    }
+
+    // DELETE changes stored conversation data and must come from this site.
+    // It intentionally remains a bodyless request, matching the existing client contract.
+    if ($method === 'DELETE' && !climaAuthHasValidRequestOrigin($_SERVER)) {
+        jsonResponse([
+            'success' => false,
+            'error' => 'The request origin could not be verified.',
+        ], 403);
+    }
+
     startClimaSession();
-    $userId = requireLoggedInUserId();
+    // Loading history happens automatically on page entry and is not meaningful activity.
+    $userId = requireLoggedInUserId(null, $method !== 'GET');
 
     $pdo = getPDO();
-    $method = $_SERVER['REQUEST_METHOD'] ?? 'GET';
 
     // -------------------------------------------------------------
     // 1. GET: Retrieve latest 100 messages chronologically
@@ -62,7 +83,9 @@ try {
             if (!empty($row['weather_context'])) {
                 $decoded = json_decode((string) $row['weather_context'], true);
                 if (is_array($decoded)) {
-                    $weatherContext = $decoded;
+                    // Historical cards and summaries are snapshots, so validate their bounded
+                    // structure before returning them instead of rebuilding them from live weather.
+                    $weatherContext = climaAssistantSanitizeHistoricalWeatherContext($decoded, true);
                 }
             }
 
@@ -87,9 +110,7 @@ try {
     // 2. DELETE: Clear authenticated user's history
     // -------------------------------------------------------------
     if ($method === 'DELETE') {
-        $stmt = $pdo->prepare('DELETE FROM chat_history WHERE user_id = ?');
-        $stmt->execute([$userId]);
-        $deletedCount = $stmt->rowCount();
+        $deletedCount = climaAssistantDeleteHistory($pdo, $userId);
 
         jsonResponse([
             'success' => true,
@@ -98,15 +119,8 @@ try {
         ]);
     }
 
-    // Reject unsupported HTTP verbs
-    http_response_code(405);
-    jsonResponse([
-        'success' => false,
-        'error' => 'Method not allowed. Supported methods: GET, DELETE.',
-    ], 405);
-
 } catch (Throwable $error) {
-    error_log('Conversation history error: ' . $error->getMessage());
+    climaAuthLogFailure('assistant_history', $error);
     http_response_code(500);
     jsonResponse([
         'success' => false,

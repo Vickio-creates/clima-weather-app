@@ -72,6 +72,18 @@
     margin-top: 5px;
 }
 
+.profile-weather-location {
+    margin: -2px 0 0;
+    color: #68748e;
+    font-size: 12px;
+    line-height: 1.35;
+}
+
+.current-weather-summary > svg.profile-weather-icon-unavailable,
+.today-glance-list > div svg.profile-weather-icon-unavailable {
+    color: #8792a6;
+}
+
 .weather-details-list {
     display: grid;
     gap: 17px;

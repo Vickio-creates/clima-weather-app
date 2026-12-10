@@ -52,7 +52,7 @@ if (
 
   // ==================================================
   // 1A. ACTIVITY ONBOARDING
-  // Save the selected activities before continuing.
+  // Save the selected lifestyle categories before continuing.
   // ==================================================
 
   if (activityForm) {
@@ -88,7 +88,7 @@ if (
       ) {
         if (activityStatus) {
           activityStatus.textContent =
-            "One of the selected activities is invalid. Please review your choices.";
+            "One of the selected lifestyle categories is invalid. Please review your choices.";
         }
         return;
       }
@@ -102,7 +102,7 @@ if (
       }
 
       if (activityStatus) {
-        activityStatus.textContent = "Saving your activities...";
+        activityStatus.textContent = "Saving your lifestyle choices...";
       }
 
       try {
@@ -122,7 +122,7 @@ if (
         if (!response.ok) {
           throw new Error(
               result?.error ||
-                `Could not save your activities (HTTP ${response.status}).`,
+                `Could not save your lifestyle choices (HTTP ${response.status}).`,
           );
         }
 
@@ -132,7 +132,7 @@ if (
           !Array.isArray(result.preferences?.activities)
         ) {
           throw new Error(
-            result?.error || "The activities were not confirmed as saved.",
+            result?.error || "Your lifestyle choices were not confirmed as saved.",
           );
         }
 
@@ -143,8 +143,8 @@ if (
         if (activityStatus) {
           activityStatus.textContent =
             error instanceof TypeError
-              ? "Could not connect to save your activities. Check your connection and try again."
-              : error.message || "Could not save your activities. Please try again.";
+              ? "Could not connect to save your lifestyle choices. Check your connection and try again."
+              : error.message || "Could not save your lifestyle choices. Please try again.";
         }
       } finally {
         isSavingActivities = false;
@@ -163,6 +163,22 @@ if (
   // ==================================================
 
   if (locationForm) {
+    let locationDetectionRequestId = 0;
+    let reverseGeocodeController = null;
+    let reverseGeocodeTimeout = null;
+
+    function invalidatePendingLocationDetection() {
+      locationDetectionRequestId += 1;
+      if (reverseGeocodeTimeout !== null) {
+        clearTimeout(reverseGeocodeTimeout);
+        reverseGeocodeTimeout = null;
+      }
+      if (reverseGeocodeController) {
+        reverseGeocodeController.abort();
+        reverseGeocodeController = null;
+      }
+    }
+
     // --------------------------------------------------
     // 2A. COUNTRY DROPDOWN
     // --------------------------------------------------
@@ -249,6 +265,7 @@ if (
               "cursor-pointer px-4 py-3 text-sm text-[#202938] hover:bg-blue-50";
 
             option.addEventListener("click", () => {
+              invalidatePendingLocationDetection();
               countryInput.value = country.name;
               selectedCountryCode = country.code;
 
@@ -259,6 +276,7 @@ if (
                 cityInput.disabled = false;
                 cityInput.placeholder = "Type your city name";
                 cityInput.value = "";
+                cityInput.clearSelectedCity?.();
               }
 
               // Clear the previously selected city and coordinates.
@@ -282,6 +300,8 @@ if (
 
       // Filter countries as the user types.
       countryInput.addEventListener("input", () => {
+        invalidatePendingLocationDetection();
+        if (locationStatus) locationStatus.textContent = "";
         selectedCountryCode = "";
 
         if (cityInput) {
@@ -335,6 +355,21 @@ if (
       // Make the selected country code available to city search
       // and form validation.
       countryInput.getSelectedCountryCode = () => selectedCountryCode;
+      countryInput.setSelectedCountryCode = (code) => {
+        const selectedCountry = countries.find((country) => country.code === code);
+        if (!selectedCountry) return false;
+
+        countryInput.value = selectedCountry.name;
+        selectedCountryCode = selectedCountry.code;
+        if (cityInput) {
+          cityInput.disabled = false;
+          cityInput.placeholder = "Type your city name";
+          cityInput.value = "";
+          cityInput.clearSelectedCity?.();
+        }
+        closeCountryDropdown();
+        return true;
+      };
     }
 
     // --------------------------------------------------
@@ -381,6 +416,7 @@ if (
       }
 
       function selectCity(city) {
+        invalidatePendingLocationDetection();
         selectedCity = city;
         cityInput.value = city.name;
 
@@ -544,6 +580,7 @@ if (
 
       // Search as the user types, with a short delay.
       cityInput.addEventListener("input", () => {
+        invalidatePendingLocationDetection();
         cancelCitySearch();
         clearSelectedCity();
 
@@ -558,6 +595,7 @@ if (
 
       // Changing the country invalidates previous city results.
       countryInput.addEventListener("input", () => {
+        invalidatePendingLocationDetection();
         cancelCitySearch();
         clearSelectedCity();
         closeCityDropdown();
@@ -580,6 +618,20 @@ if (
       });
 
       cityInput.getSelectedCity = () => selectedCity;
+      cityInput.clearSelectedCity = clearSelectedCity;
+      cityInput.setSelectedCity = (city) => {
+        if (
+          !city || typeof city.name !== "string" || !city.name.trim() ||
+          Array.from(city.name.trim()).length > 80 ||
+          !/^[\p{L}\p{M}\p{N} .'’()\-]+$/u.test(city.name.trim())
+        ) return false;
+        cancelCitySearch();
+        selectedCity = { ...city, name: city.name.trim() };
+        cityInput.value = selectedCity.name;
+        sessionStorage.setItem("climaSelectedCity", JSON.stringify(selectedCity));
+        closeCityDropdown();
+        return true;
+      };
     }
 
     // --------------------------------------------------
@@ -588,6 +640,9 @@ if (
 
     if (detectLocationButton) {
       detectLocationButton.addEventListener("click", () => {
+        invalidatePendingLocationDetection();
+        const requestId = locationDetectionRequestId;
+
         if (!navigator.geolocation) {
           if (locationStatus) {
             locationStatus.textContent =
@@ -598,30 +653,98 @@ if (
         }
 
         if (locationStatus) {
-          locationStatus.textContent = "Detecting your location...";
+          locationStatus.textContent = "Detecting and resolving your location...";
         }
 
         navigator.geolocation.getCurrentPosition(
-          (position) => {
-            const latitude = position.coords.latitude;
-            const longitude = position.coords.longitude;
+          async (position) => {
+            if (requestId !== locationDetectionRequestId) return;
+            const latitude = position?.coords?.latitude;
+            const longitude = position?.coords?.longitude;
+            if (
+              typeof latitude !== "number" || !Number.isFinite(latitude) ||
+              latitude < -90 || latitude > 90 ||
+              typeof longitude !== "number" || !Number.isFinite(longitude) ||
+              longitude < -180 || longitude > 180
+            ) {
+              showLocationDetectionFailure("Your browser did not provide valid coordinates.");
+              return;
+            }
 
-            // Save detected coordinates temporarily.
-            sessionStorage.setItem("climaLatitude", latitude);
-            sessionStorage.setItem("climaLongitude", longitude);
+            const controller = new AbortController();
+            reverseGeocodeController = controller;
+            let timedOut = false;
+            reverseGeocodeTimeout = setTimeout(() => {
+              timedOut = true;
+              controller.abort();
+            }, 12000);
 
-            if (locationStatus) {
-              locationStatus.textContent =
-                "Location detected. You can also enter your city " +
-                "and country manually.";
+            if (locationStatus) locationStatus.textContent = "Finding your city and country...";
+
+            try {
+              const query = new URLSearchParams({ lat: String(latitude), lon: String(longitude) });
+              const response = await fetch(`../location-search.php?${query}`, {
+                method: "GET",
+                headers: { Accept: "application/json" },
+                signal: controller.signal,
+              });
+              const result = await response.json().catch(() => null);
+              if (requestId !== locationDetectionRequestId) return;
+              if (!response.ok || result?.success !== true || !Array.isArray(result.locations)) {
+                throw new Error("reverse_geocoding_failed");
+              }
+
+              const resolved = result.locations.find((item) =>
+                item && typeof item.name === "string" && item.name.trim() &&
+                Array.from(item.name.trim()).length <= 80 &&
+                /^[\p{L}\p{M}\p{N} .'’()\-]+$/u.test(item.name.trim()) &&
+                typeof item.country === "string" && /^[A-Z]{2}$/.test(item.country) &&
+                typeof item.latitude === "number" && Number.isFinite(item.latitude) &&
+                item.latitude >= -90 && item.latitude <= 90 &&
+                typeof item.longitude === "number" && Number.isFinite(item.longitude) &&
+                item.longitude >= -180 && item.longitude <= 180,
+              );
+              const countryName = resolved
+                ? new Intl.DisplayNames(["en"], { type: "region" }).of(resolved.country)
+                : "";
+              if (
+                !resolved || !countryName || countryName === resolved.country ||
+                !countryInput?.setSelectedCountryCode?.(resolved.country) ||
+                !cityInput?.setSelectedCity?.(resolved)
+              ) {
+                throw new Error("reverse_geocoding_failed");
+              }
+
+              // Only show success after both required form controls are valid selections.
+              sessionStorage.setItem("climaLatitude", String(latitude));
+              sessionStorage.setItem("climaLongitude", String(longitude));
+              if (locationStatus) {
+                locationStatus.textContent =
+                  `Location found: ${resolved.name}, ${countryName}. You can review or change it before continuing.`;
+              }
+            } catch (error) {
+              if (requestId !== locationDetectionRequestId || error?.name === "AbortError" && !timedOut) return;
+              showLocationDetectionFailure(
+                timedOut
+                  ? "Resolving your location took too long. Please enter your city and country manually."
+                  : "Your location could not be matched to a city and country. Please enter them manually.",
+              );
+            } finally {
+              if (reverseGeocodeTimeout !== null) {
+                clearTimeout(reverseGeocodeTimeout);
+                reverseGeocodeTimeout = null;
+              }
+              if (reverseGeocodeController === controller) reverseGeocodeController = null;
             }
           },
-          () => {
-            if (locationStatus) {
-              locationStatus.textContent =
-                "Location access was unavailable. " +
-                "Please enter your city and country manually.";
-            }
+          (error) => {
+            if (requestId !== locationDetectionRequestId) return;
+            const message = error?.code === 1
+              ? "Location permission was denied. Please enter your city and country manually."
+              : error?.code === 3
+                ? "Location detection timed out. Please try again or enter your location manually."
+                : "Your coordinates are unavailable. Please enter your city and country manually.";
+            showLocationDetectionFailure(message);
           },
           {
             enableHighAccuracy: false,
@@ -632,6 +755,12 @@ if (
       });
     }
 
+    function showLocationDetectionFailure(message) {
+      if (locationStatus) locationStatus.textContent = message;
+      sessionStorage.removeItem("climaLatitude");
+      sessionStorage.removeItem("climaLongitude");
+    }
+
     // --------------------------------------------------
     // 2D. LOCATION FORM SUBMISSION
     // --------------------------------------------------
@@ -640,6 +769,7 @@ if (
 
     locationForm.addEventListener("submit", async (event) => {
       event.preventDefault();
+      invalidatePendingLocationDetection();
 
       if (isSavingOnboardingLocation) {
         return;

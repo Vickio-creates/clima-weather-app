@@ -104,6 +104,12 @@ function climaValidateRecommendationWeatherPayload(mixed $weather): array
                         $validatedRecord[$field] = climaRecommendationOptionalCondition($record[$field], $field);
                     }
                 }
+                if (array_key_exists('coverage', $record)) {
+                    if (!in_array($record['coverage'], ['complete', 'partial'], true)) {
+                        throw new ClimaRecommendationWeatherValidationException('Daily forecast coverage is invalid.');
+                    }
+                    $validatedRecord['coverage'] = $record['coverage'];
+                }
 
                 foreach (['precipitationProbability' => [0, 100], 'rainAmount' => [0, null]] as $field => [$minimum, $maximum]) {
                     if (!array_key_exists($field, $record)) {
@@ -543,6 +549,9 @@ function climaRecommendationBuildDailyForecast(
             'date' => $summary['date'],
             'condition' => climaRecommendationCachedText($summary['condition'] ?? null),
             'description' => climaRecommendationCachedText($summary['description'] ?? null),
+            'coverage' => in_array($summary['coverage'] ?? null, ['complete', 'partial'], true)
+                ? $summary['coverage']
+                : 'partial',
             'precipitationProbability' => array_key_exists('pop', $summary) ? (float) $summary['pop'] : null,
             'rainAmount' => array_key_exists('rainAmount', $summary) ? (float) $summary['rainAmount'] : null,
         ];

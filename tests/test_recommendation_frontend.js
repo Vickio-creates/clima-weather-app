@@ -125,13 +125,13 @@ await dashboardContext.loadPersonalizedDashboardGuidance(
   { temperature: 7, condition: "Mist", feelsLike: 5 },
   { locationSource: "active", location: { city: "Paris" } },
 );
-assert.equal(dashboardElements.get("#umbrella-recommendation").textContent, "No rain indicated");
-assert.equal(dashboardElements.get("#outdoor-recommendation").textContent, "Normal daily conditions");
-assert.equal(elements.get("#umbrella-recommendation-page").textContent,
-  dashboardElements.get("#umbrella-recommendation").textContent);
-assert.equal(elements.get("#outdoor-recommendation-page").textContent,
-  dashboardElements.get("#outdoor-recommendation").textContent);
-console.log("[PASS] Dashboard and Recommendations render the same response categories consistently");
+assert.equal(dashboardElements.get("#umbrella-recommendation").textContent,
+  "The forecast does not currently indicate rain.");
+assert.equal(dashboardElements.get("#outdoor-recommendation").textContent,
+  "No major weather issue is detected.");
+assert.equal(elements.get("#umbrella-recommendation-page").textContent, "No rain indicated");
+assert.equal(elements.get("#outdoor-recommendation-page").textContent, "Normal daily conditions");
+console.log("[PASS] Dashboard uses concise sentences from the same result while Recommendations retains its card titles");
 
 console.log("\n4 passed; 0 failed.");
 })().catch((error) => {

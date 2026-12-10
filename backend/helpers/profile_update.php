@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+require_once __DIR__ . '/auth_security.php';
+
 const CLIMA_PROFILE_UPDATE_MAX_BYTES = 32768;
 
 final class ClimaProfileUpdateException extends RuntimeException
@@ -41,39 +43,7 @@ function climaProfileValidateRequestMetadata(array $server): void
 
 function climaProfileHasValidRequestOrigin(array $server): bool
 {
-    $origin = $server['HTTP_ORIGIN'] ?? null;
-    $host = $server['HTTP_HOST'] ?? null;
-    if (!is_string($origin) || !is_string($host) || $origin === '' || $host === '') {
-        return false;
-    }
-
-    $isHttps = isset($server['HTTPS']) && $server['HTTPS'] !== '' && $server['HTTPS'] !== 'off';
-    $scheme = $isHttps ? 'https' : 'http';
-    $originParts = parse_url($origin);
-    $requestParts = parse_url($scheme . '://' . $host);
-    if (!is_array($originParts) || !is_array($requestParts)) {
-        return false;
-    }
-
-    if (
-        isset($originParts['user']) || isset($originParts['pass']) ||
-        isset($originParts['path']) || isset($originParts['query']) || isset($originParts['fragment']) ||
-        strtolower((string) ($originParts['scheme'] ?? '')) !== $scheme
-    ) {
-        return false;
-    }
-
-    $originHost = strtolower((string) ($originParts['host'] ?? ''));
-    $requestHost = strtolower((string) ($requestParts['host'] ?? ''));
-    $defaultPort = $isHttps ? 443 : 80;
-    $originPort = (int) ($originParts['port'] ?? $defaultPort);
-    $requestPort = (int) ($requestParts['port'] ?? $defaultPort);
-    if ($originHost === '' || $originHost !== $requestHost || $originPort !== $requestPort) {
-        return false;
-    }
-
-    return !array_key_exists('HTTP_SEC_FETCH_SITE', $server)
-        || $server['HTTP_SEC_FETCH_SITE'] === 'same-origin';
+    return climaAuthHasValidRequestOrigin($server);
 }
 
 function climaProfileDecodeRequestBody(string $raw): array
@@ -151,7 +121,7 @@ function climaProfileValidateUpdateData(array $data): array
     $location = climaProfileRequiredString($data, 'location', 'Default location', 120);
     $activity = climaProfileRequiredString($data, 'activity', 'Main activity', 80);
     $allowedActivities = ['Walking', 'Studying', 'Work', 'Outdoor Activities', 'Sport', 'Travel'];
-    if (!in_array($activity, $allowedActivities, true)) {
+    if ($activity !== '' && !in_array($activity, $allowedActivities, true)) {
         throw new ClimaProfileUpdateException('Choose a supported main activity.');
     }
 

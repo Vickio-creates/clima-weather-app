@@ -102,7 +102,11 @@ const validWeather = (city) => ({
 function createHarness(fetchImpl, recent = []) {
   const document = new FakeDocument();
   const sessionStorage = makeStorage();
-  const localStorage = makeStorage({ recentSearches: JSON.stringify(recent) });
+  const localStorage = makeStorage({
+    recentSearches: JSON.stringify([{ city: "Legacy Shared City" }]),
+    "climaRecentSearches:6": JSON.stringify([{ city: "Another Account City" }]),
+    "climaRecentSearches:7": JSON.stringify(recent),
+  });
   const locationEvents = [];
   const lucide = { createIcons() {} };
   const window = {
@@ -130,6 +134,7 @@ function createHarness(fetchImpl, recent = []) {
   const root = path.resolve(__dirname, "..");
   vm.runInContext(fs.readFileSync(path.join(root, "scripts/location-context.js"), "utf8"), context);
   vm.runInContext(fs.readFileSync(path.join(root, "scripts/app.js"), "utf8"), context);
+  vm.runInContext("dashboardAuthenticatedUser = { id: 7, location: 'Saved Primary City, Country' }", context);
   return { context, document, sessionStorage, localStorage, locationEvents };
 }
 
@@ -162,7 +167,7 @@ async function run() {
       unsupportedAlertTypes: [], unsupportedConditions: [],
     } });
   }, [{ city: "API Display City", query: "Original Query", country: "France" }]);
-  vm.runInContext("dashboardAuthenticatedUser = { location: 'Saved Primary City, Country' }", cityHarness.context);
+  vm.runInContext("dashboardAuthenticatedUser = { id: 7, location: 'Saved Primary City, Country' }", cityHarness.context);
   cityHarness.context.loadRecentSearches();
   const previewCard = cityHarness.document.querySelector("#recent-list").children[0];
   assert.equal(previewCard.type, "button");
@@ -175,6 +180,7 @@ async function run() {
   assert.equal(cityHarness.document.querySelector("#city-name").textContent, "API Display City");
   const activeCity = JSON.parse(cityHarness.sessionStorage.read("climaActiveLocation"));
   assert.equal(activeCity.query, "Original Query");
+  assert.equal(cityHarness.sessionStorage.read("climaActiveLocationUserId"), "7");
   assert.equal(
     vm.runInContext("dashboardAuthenticatedUser.location", cityHarness.context),
     "Saved Primary City, Country",
@@ -243,6 +249,16 @@ async function run() {
   assert.equal(modal.hidden, false);
   assert.equal(seeAll.attributes["aria-expanded"], "true");
   assert.equal(list.children.length, 10);
+  assert.equal(
+    list.children.some((item) => item.textContent.includes("Legacy Shared City")),
+    false,
+    "an old unscoped history is never shown to the authenticated user",
+  );
+  assert.equal(
+    list.children.some((item) => item.textContent.includes("Another Account City")),
+    false,
+    "recent searches owned by a different account are not shown",
+  );
   assert.equal(modalHarness.document.activeElement, close);
   let tabPrevented = false;
   list.children[list.children.length - 1].focus();

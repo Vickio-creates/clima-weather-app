@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS users (
     full_name VARCHAR(120) NOT NULL,
     email VARCHAR(190) NOT NULL UNIQUE,
     password_hash VARCHAR(255) NOT NULL,
+    session_version INT UNSIGNED NOT NULL DEFAULT 1,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NULL DEFAULT NULL ON UPDATE CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -17,7 +18,8 @@ CREATE TABLE IF NOT EXISTS login_attempt_limits (
     account_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
     failed_attempts TINYINT UNSIGNED NOT NULL DEFAULT 0,
     window_started_at DATETIME NOT NULL,
-    locked_until DATETIME NULL
+    locked_until DATETIME NULL,
+    INDEX idx_login_attempt_limits_expiration (locked_until, window_started_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS weather_api_cache (
@@ -49,8 +51,8 @@ CREATE TABLE IF NOT EXISTS api_rate_limit_counters (
 CREATE TABLE IF NOT EXISTS user_profiles (
     id INT AUTO_INCREMENT PRIMARY KEY,
     user_id INT NOT NULL UNIQUE,
-    default_location VARCHAR(120) NOT NULL DEFAULT 'Klaipėda, Lithuania',
-    main_activity VARCHAR(80) NOT NULL DEFAULT 'Walking',
+    default_location VARCHAR(120) NOT NULL DEFAULT '',
+    main_activity VARCHAR(80) NOT NULL DEFAULT '',
     bio TEXT NULL,
     personal_tags JSON NULL,
     avatar_path VARCHAR(255) NULL,

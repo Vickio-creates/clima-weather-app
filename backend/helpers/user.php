@@ -116,8 +116,11 @@ function fetchUserPayload(PDO $pdo, int $userId): ?array
             ? trim($row['default_location'])
             : '',
 
-        // Other profile fields retain their existing display defaults.
-        'activity' => $row['main_activity'] ?: 'Walking',
+        // An empty main activity means the user has not selected one.
+        'activity' => is_string($row['main_activity'] ?? null)
+            ? trim($row['main_activity'])
+            : '',
+        // Optional descriptive fields stay empty rather than being inferred from another category.
         'bio' => $row['bio'] ?? '',
         'personalTags' => decodePreferenceList($row['personal_tags'] ?? null),
 

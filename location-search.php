@@ -132,7 +132,7 @@ function locationSearchFetchProviderRows(string $url): array
 }
 
 /** Convert provider rows to the small, stable shape used by onboarding.js. */
-function locationSearchBuildResult(array $providerRows, string $countryCode): array
+function locationSearchBuildResult(array $providerRows, ?string $countryCode): array
 {
     $results = [];
     $hasMalformedRows = false;
@@ -173,9 +173,13 @@ function locationSearchBuildResult(array $providerRows, string $countryCode): ar
         }
 
         $locationCountry = strtoupper(trim($location["country"]));
+        if (preg_match('/^[A-Z]{2}$/D', $locationCountry) !== 1) {
+            $hasMalformedRows = true;
+            continue;
+        }
 
         // Apply country filtering before caching so every cache key has the same meaning.
-        if ($locationCountry !== $countryCode) {
+        if ($countryCode !== null && $locationCountry !== $countryCode) {
             continue;
         }
 
@@ -207,7 +211,7 @@ function locationSearchBuildResult(array $providerRows, string $countryCode): ar
 }
 
 /** Validate cached output before returning it, just as provider rows are checked. */
-function locationSearchValidateCachedPayload(array $payload, string $countryCode): array
+function locationSearchValidateCachedPayload(array $payload, ?string $countryCode): array
 {
     if (
         ($payload["success"] ?? null) !== true ||
@@ -226,7 +230,8 @@ function locationSearchValidateCachedPayload(array $payload, string $countryCode
             !is_string($location["name"] ?? null) ||
             trim($location["name"]) === "" ||
             !is_string($location["country"] ?? null) ||
-            strtoupper(trim($location["country"])) !== $countryCode ||
+            preg_match('/^[A-Z]{2}$/D', strtoupper(trim($location["country"]))) !== 1 ||
+            ($countryCode !== null && strtoupper(trim($location["country"])) !== $countryCode) ||
             !is_string($location["state"] ?? null) ||
             !locationSearchIsFiniteNumeric($location["latitude"] ?? null) ||
             !locationSearchIsFiniteNumeric($location["longitude"] ?? null)
@@ -289,7 +294,7 @@ function locationSearchCacheOrRefresh(
     PDO $pdo,
     string $cacheKey,
     string $url,
-    string $countryCode
+    ?string $countryCode
 ): array {
     $cachedPayload = climaWeatherCacheGet($pdo, $cacheKey);
 
@@ -376,42 +381,73 @@ if (
     locationSearchError(500, "OpenWeather is not configured.");
 }
 
-// Validate the browser's scalar values before opening a session or database connection.
+// Reverse lookup is used only after an explicit user action and shares the existing geocoding cache and limit.
+$hasLatitude = array_key_exists("lat", $_GET);
+$hasLongitude = array_key_exists("lon", $_GET);
+$isReverseLookup = $hasLatitude || $hasLongitude;
 $cityValue = $_GET["city"] ?? "";
 $countryValue = $_GET["country"] ?? "";
 
-if (!is_string($cityValue) || !is_string($countryValue)) {
-    locationSearchError(400, "City and country must be single text values.");
-}
+$latitude = null;
+$longitude = null;
+$countryCode = null;
+$isShortSearch = false;
 
-// Check the raw value first because trim() would otherwise remove edge control characters.
-if (
-    preg_match('//u', $cityValue) !== 1 ||
-    preg_match('/\p{Cc}/u', $cityValue) === 1
-) {
-    locationSearchError(400, "Please enter a valid city name.");
-}
+if ($isReverseLookup) {
+    if (!$hasLatitude || !$hasLongitude || !is_string($cityValue) || trim($cityValue) !== "" ||
+        !is_string($countryValue) || trim($countryValue) !== "") {
+        locationSearchError(400, "Provide one complete coordinate pair for location lookup.");
+    }
 
-$city = trim($cityValue);
+    $latitudeValue = $_GET["lat"];
+    $longitudeValue = $_GET["lon"];
+    if (
+        !locationSearchIsFiniteNumeric($latitudeValue) ||
+        !locationSearchIsFiniteNumeric($longitudeValue)
+    ) {
+        locationSearchError(400, "Please provide valid location coordinates.");
+    }
 
-// This allowlist supports Unicode city names while excluding tags, slashes and unrelated punctuation.
-if (
-    mb_strlen($city) > 100 ||
-    ($city !== "" && preg_match('/^[\p{L}\p{M}\p{Zs}.\'’‘\p{Pd}]+$/u', $city) !== 1) ||
-    ($city !== "" && preg_match('/\p{L}/u', $city) !== 1)
-) {
-    locationSearchError(400, "Please enter a valid city name.");
-}
+    $latitude = (float) $latitudeValue;
+    $longitude = (float) $longitudeValue;
+    if ($latitude < -90 || $latitude > 90 || $longitude < -180 || $longitude > 180) {
+        locationSearchError(400, "Please provide valid location coordinates.");
+    }
+} else {
+    // Validate the browser's scalar values before opening a session or database connection.
+    if (!is_string($cityValue) || !is_string($countryValue)) {
+        locationSearchError(400, "City and country must be single text values.");
+    }
 
-$isShortSearch = $city === "" || mb_strlen($city) < 2;
-$countryCode = "";
+    // Check the raw value first because trim() would otherwise remove edge control characters.
+    if (
+        preg_match('//u', $cityValue) !== 1 ||
+        preg_match('/\p{Cc}/u', $cityValue) === 1
+    ) {
+        locationSearchError(400, "Please enter a valid city name.");
+    }
 
-// Keep the original short-search behavior: country validation applies only to longer searches.
-if (!$isShortSearch) {
-    $countryCode = strtoupper(trim($countryValue));
+    $city = trim($cityValue);
 
-    if (!preg_match('/^[A-Z]{2}$/', $countryCode)) {
-        locationSearchError(400, "A valid country code is required.");
+    // This allowlist supports Unicode city names while excluding tags, slashes and unrelated punctuation.
+    if (
+        mb_strlen($city) > 100 ||
+        ($city !== "" && preg_match('/^[\p{L}\p{M}\p{Zs}.\'’‘\p{Pd}]+$/u', $city) !== 1) ||
+        ($city !== "" && preg_match('/\p{L}/u', $city) !== 1)
+    ) {
+        locationSearchError(400, "Please enter a valid city name.");
+    }
+
+    $isShortSearch = $city === "" || mb_strlen($city) < 2;
+    $countryCode = "";
+
+    // Keep the original short-search behavior: country validation applies only to longer searches.
+    if (!$isShortSearch) {
+        $countryCode = strtoupper(trim($countryValue));
+
+        if (!preg_match('/^[A-Z]{2}$/', $countryCode)) {
+            locationSearchError(400, "A valid country code is required.");
+        }
     }
 }
 
@@ -434,19 +470,33 @@ if ($isShortSearch) {
     locationSearchNoResults();
 }
 
-$query = urlencode($city . "," . $countryCode);
-$url = "https://api.openweathermap.org/geo/1.0/direct"
-     . "?q=" . $query
-     . "&limit=5"
-     . "&appid=" . urlencode(OPENWEATHER_API_KEY);
-
-try {
-// The HMAC key prevents raw city and country parameters from appearing in cache keys.
-    $cacheKey = climaBuildWeatherCacheKey('geocoding', [
+if ($isReverseLookup) {
+    $url = "https://api.openweathermap.org/geo/1.0/reverse"
+         . "?lat=" . rawurlencode((string) $latitude)
+         . "&lon=" . rawurlencode((string) $longitude)
+         . "&limit=1"
+         . "&appid=" . urlencode(OPENWEATHER_API_KEY);
+    $cacheParameters = [
+        'latitude' => $latitude,
+        'longitude' => $longitude,
+        'limit' => 1,
+    ];
+} else {
+    $query = urlencode($city . "," . $countryCode);
+    $url = "https://api.openweathermap.org/geo/1.0/direct"
+         . "?q=" . $query
+         . "&limit=5"
+         . "&appid=" . urlencode(OPENWEATHER_API_KEY);
+    $cacheParameters = [
         'city' => $city,
         'country' => $countryCode,
         'limit' => 5,
-    ]);
+    ];
+}
+
+try {
+// The HMAC key keeps raw city names and GPS coordinates out of cache identifiers.
+    $cacheKey = climaBuildWeatherCacheKey('geocoding', $cacheParameters);
     $result = locationSearchCacheOrRefresh($protectionPdo, $cacheKey, $url, $countryCode);
 } catch (LocationSearchEndpointException $error) {
     locationSearchError($error->httpStatus, $error->getMessage());

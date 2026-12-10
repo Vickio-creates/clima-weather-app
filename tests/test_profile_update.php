@@ -30,7 +30,7 @@ function validProfileData(array $overrides = []): array
         'name' => 'Avery Example',
         'email' => 'avery@example.test',
         'location' => '',
-        'activity' => 'Walking',
+        'activity' => '',
         'bio' => 'Enjoys walking.',
         'personalTags' => ['Student'],
         'units' => 'Metric',
@@ -82,6 +82,19 @@ $sameOriginRequest = [
     'HTTP_SEC_FETCH_SITE' => 'same-origin',
 ];
 climaProfileValidateRequestMetadata($sameOriginRequest);
+$trustedProxyBeforeProfileTest = getenv('CLIMA_TRUSTED_PROXIES');
+putenv('CLIMA_TRUSTED_PROXIES=127.0.0.1');
+climaProfileValidateRequestMetadata(array_replace($sameOriginRequest, [
+    'HTTP_ORIGIN' => 'https://clima.example.test',
+    'HTTP_HOST' => 'clima.example.test',
+    'HTTPS' => 'off',
+    'HTTP_X_FORWARDED_PROTO' => 'https',
+    'REMOTE_ADDR' => '127.0.0.1',
+]));
+putenv($trustedProxyBeforeProfileTest === false
+    ? 'CLIMA_TRUSTED_PROXIES'
+    : 'CLIMA_TRUSTED_PROXIES=' . $trustedProxyBeforeProfileTest);
+check(true, 'Profile update origin validation accepts HTTPS from a configured trusted proxy.');
 expectProfileError(
     fn () => climaProfileValidateRequestMetadata(array_replace($sameOriginRequest, ['REQUEST_METHOD' => 'GET'])),
     405,
@@ -127,6 +140,7 @@ expectProfileError(
 
 $values = climaProfileValidateUpdateData($decoded);
 check($values['location'] === '', 'An existing blank location can be submitted unchanged');
+check($values['activity'] === '', 'An unselected main daily activity is accepted as an empty value');
 check($values['email'] === 'avery@example.test', 'Email is normalized to lowercase');
 check(
     climaProfileValidateUpdateData(array_diff_key(validProfileData(), array_flip(['units', 'theme', 'notifications', 'privacy'])))['preferences'] === [],
@@ -243,7 +257,7 @@ $pdo->exec('CREATE TABLE user_preferences (
 $pdo->exec("INSERT INTO users (id, full_name, email, created_at) VALUES (1, 'Avery Example', 'avery@example.test', '2026-01-01')");
 $pdo->exec("INSERT INTO users (id, full_name, email, created_at) VALUES (2, 'Other Example', 'other@example.test', '2026-01-01')");
 $pdo->exec("INSERT INTO user_profiles (user_id, default_location, main_activity, bio, personal_tags) VALUES (1, '', 'Walking', '', '[]')");
-$pdo->exec("INSERT INTO user_profiles (user_id, default_location, main_activity, bio, personal_tags) VALUES (2, '', 'Walking', '', '[]')");
+$pdo->exec("INSERT INTO user_profiles (user_id, default_location, main_activity, bio, personal_tags) VALUES (2, '', '', '', '[]')");
 $pdo->exec("INSERT INTO user_preferences (user_id, unit_system, theme, notify_email, notify_push, notify_weather_alerts,
     weather_alert_types, notify_severe, notify_rain, notify_air_quality, notify_daily_summary,
     notify_activity_reminders, notify_clothing_recommendations, notify_general_updates,
@@ -254,13 +268,19 @@ $pdo->exec("INSERT INTO user_preferences (user_id, unit_system, theme, notify_em
 $pdo->exec("INSERT INTO user_preferences (user_id, unit_system, theme, notify_severe, notify_rain,
     notify_air_quality, notify_daily_summary, privacy_location, profile_personalization, activity_history,
     activities, weather_focus, weather_sensitivities, clothing_style, assistant_tone)
-    VALUES (2, 'Metric', 'light', NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL)");
+    VALUES (2, 'Metric', 'light', NULL, NULL, NULL, NULL, NULL, NULL, NULL, '[\"Traveler\"]', NULL, NULL, NULL, NULL)");
 
 // The session helper normalizes older or incomplete preference rows for the browser.
 $incompleteSessionUser = fetchUserPayload($pdo, 2);
 check(
     is_array($incompleteSessionUser['notifications'] ?? null) && is_array($incompleteSessionUser['privacy'] ?? null),
     'The authenticated session payload retains its established preference object structure'
+);
+check(
+    $incompleteSessionUser['activity'] === '' &&
+        $incompleteSessionUser['preferences']['activities'] === ['Traveler'] &&
+        $incompleteSessionUser['personalTags'] === [],
+    'Traveler lifestyle, an unselected main activity, and empty tags remain separate in the authenticated payload'
 );
 $sessionRequestAsJson = climaProfileDecodeRequestBody(
     json_encode($incompleteSessionUser, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)
@@ -296,8 +316,33 @@ $preferencesAfterPersonalSave = $pdo->query(
 )->fetch();
 check($savedIncompleteProfile['bio'] === 'Updated without unrelated preferences.', 'A non-empty bio saves from a session-shaped payload with omitted preference groups');
 check(
+    $savedIncompleteProfile['activity'] === '' &&
+        $savedIncompleteProfile['preferences']['activities'] === ['Traveler'] &&
+        $savedIncompleteProfile['personalTags'] === [],
+    'Saving a bio preserves the unselected activity, Traveler lifestyle, and empty personal tags independently'
+);
+check(
     $preferencesAfterPersonalSave === $originalIncompletePreferences,
     'Incomplete, assistant, weather, and notification preferences remain unchanged when omitted'
+);
+
+$existingSavedUser = fetchUserPayload($pdo, 1);
+$bioAndTagUpdate = array_intersect_key(
+    $existingSavedUser,
+    array_flip(['name', 'email', 'location', 'activity', 'bio', 'personalTags', 'units', 'theme'])
+);
+$bioAndTagUpdate['bio'] = 'Biography and tags changed, while the saved activity remains explicit.';
+$bioAndTagUpdate['personalTags'] = ['Photography'];
+$savedWithExistingActivity = climaProfilePersistUpdate(
+    $pdo,
+    1,
+    climaProfileValidateUpdateData($bioAndTagUpdate)
+);
+check(
+    $savedWithExistingActivity['activity'] === 'Walking' &&
+        $savedWithExistingActivity['personalTags'] === ['Photography'] &&
+        $savedWithExistingActivity['preferences']['activities'] === ['Student'],
+    'Updating biography and personal tags preserves an existing explicit activity and separate lifestyle'
 );
 
 $savedUser = climaProfilePersistUpdate($pdo, 1, $values);
@@ -305,6 +350,18 @@ check($savedUser['name'] === 'Avery Example', 'The authenticated profile payload
 check($savedUser['location'] === '', 'A blank saved location remains blank after an unrelated edit');
 check($savedUser['bio'] === 'Enjoys walking.', 'A non-empty bio persists and returns in the updated profile payload');
 check($savedUser['personalTags'] === ['Student'], 'Personal tags persist in the isolated database');
+check($savedUser['activity'] === '', 'An explicitly submitted empty activity persists when no activity is selected');
+check(
+    $savedUser['preferences']['activities'] === ['Student'],
+    'Saving personal information does not overwrite the separate lifestyle categories'
+);
+
+$walkingValues = climaProfileValidateUpdateData(validProfileData(['activity' => 'Walking']));
+$walkingUser = climaProfilePersistUpdate($pdo, 1, $walkingValues);
+check($walkingUser['activity'] === 'Walking', 'Walking remains valid when explicitly selected');
+$clearedValues = climaProfileValidateUpdateData(validProfileData(['activity' => '']));
+$clearedUser = climaProfilePersistUpdate($pdo, 1, $clearedValues);
+check($clearedUser['activity'] === '', 'A previously selected main activity can be cleared');
 
 $sessionUser = fetchUserPayload($pdo, 1);
 $sessionPersonalRequest = array_intersect_key(

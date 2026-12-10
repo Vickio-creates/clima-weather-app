@@ -7,24 +7,36 @@ declare(strict_types=1);
 // user.php contains fetchUserPayload(), which returns clean user data.
 // dbconnection.php contains getPDO(), which connects to the database.
 require_once __DIR__ . '/../helpers/response.php';
+require_once __DIR__ . '/../helpers/auth_security.php';
 require_once __DIR__ . '/../helpers/user.php';
 require_once __DIR__ . '/../helpers/password_blocklist.php';
 require_once __DIR__ . '/../config/dbconnection.php';
 
 try {
-    // Allow only POST requests for registration.
-    requirePost();
+    climaAuthValidateRequestMetadata($_SERVER);
 
     // Start the PHP session so the new user can be logged in after registration.
     startClimaSession();
 
-    // Read the JSON data sent from signup.js.
-    $data = readJsonBody();
+    // Count each valid same-origin registration request before password checks or account lookups.
+    $pdo = climaAuthGetRateLimitedPdo('auth_register');
 
-    // Get and clean the submitted form values.
-    $name = trim((string) ($data['name'] ?? ''));
-    $email = strtolower(trim((string) ($data['email'] ?? '')));
-    $password = (string) ($data['password'] ?? '');
+    $data = climaAuthReadRequestBody();
+
+    // Reject non-string JSON values instead of silently coercing arrays or objects.
+    $name = $data['name'] ?? null;
+    $email = $data['email'] ?? null;
+    $password = $data['password'] ?? null;
+    if (!is_string($name) || !is_string($email) || !is_string($password)) {
+        jsonResponse(['error' => 'Please check the account details and try again.'], 422);
+    }
+
+    $name = trim($name);
+    $email = strtolower(trim($email));
+
+    if (mb_strlen($name, 'UTF-8') > 120 || strlen($email) > 190 || strlen($password) > 1024) {
+        jsonResponse(['error' => 'One or more account fields are too long.'], 422);
+    }
 
     // Validate the user's full name.
     if (mb_strlen($name) < 2) {
@@ -50,15 +62,12 @@ try {
         ], 422);
     }
 
-    // Open the database connection.
-    $pdo = getPDO();
-
     // Check if the email is already registered.
     $check = $pdo->prepare('SELECT id FROM users WHERE email = ? LIMIT 1');
     $check->execute([$email]);
 
     if ($check->fetch()) {
-        jsonResponse(['error' => 'An account with this email already exists.'], 409);
+        jsonResponse(['error' => 'Unable to create an account with these details.'], 409);
     }
 
     // Start a transaction because registration inserts data into multiple tables.
@@ -67,8 +76,8 @@ try {
 
     // Insert the main user account into the users table.
     $insertUser = $pdo->prepare(
-        'INSERT INTO users (full_name, email, password_hash)
-         VALUES (?, ?, ?)'
+        'INSERT INTO users (full_name, email, password_hash, session_version)
+         VALUES (?, ?, ?, 1)'
     );
 
     $insertUser->execute([
@@ -88,8 +97,8 @@ try {
 
     $insertProfile->execute([
         $userId,
-        'Klaipėda, Lithuania',
-        'Walking',
+        '',
+        '',
     ]);
 
     // Insert default preference settings for the new user.
@@ -109,10 +118,10 @@ try {
     $pdo->commit();
 
     // Regenerate the session ID for security after successful registration.
-    session_regenerate_id(true);
+    climaAuthRegenerateSessionId();
 
     // Store the new user's ID in the PHP session.
-    $_SESSION['user_id'] = $userId;
+    climaInitializeAuthenticatedSession($userId, 1);
 
     // Return a success response and the new user's full payload.
     jsonResponse([
@@ -121,10 +130,24 @@ try {
     ], 201);
 
 } catch (ClimaPasswordBlocklistUnavailable $error) {
-    error_log('Password blocklist check failed: ' . $error->getMessage());
+    climaAuthLogFailure('register_blocklist', $error);
     jsonResponse([
         'error' => 'Password security check is temporarily unavailable. Please try again shortly.'
     ], 503);
+
+} catch (ClimaAuthRequestException $error) {
+    if ($error->httpStatus === 405) {
+        header('Allow: POST');
+    }
+    jsonResponse(['error' => $error->getMessage()], $error->httpStatus);
+
+} catch (ClimaApiProtectionException $error) {
+    climaAuthLogFailure('register_configuration', $error);
+    jsonResponse(['error' => 'Account creation is temporarily unavailable. Please try again.'], 503);
+
+} catch (ClimaAuthProtectionException $error) {
+    climaAuthLogFailure('register_protection', $error);
+    jsonResponse(['error' => 'Account creation is temporarily unavailable. Please try again.'], 503);
 
 } catch (Throwable $error) {
     // If an error happens during the transaction, undo all database changes.
@@ -133,6 +156,6 @@ try {
     }
 
     // Keep internal database or server details out of the response.
-    error_log($error->getMessage());
+    climaAuthLogFailure('register', $error);
     jsonResponse(['error' => 'Could not create your account. Please try again.'], 500);
 }

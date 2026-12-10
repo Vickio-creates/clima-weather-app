@@ -5,6 +5,61 @@ const CLIMA_USER_KEY = "climaUser";
 // Key used to store the user's email as a simple session cache.
 // This is not real authentication. The PHP session is the real login source.
 const CLIMA_SESSION_KEY = "climaSession";
+const CLIMA_ACCOUNT_STATE_USER_KEY = "climaAccountStateUserId";
+
+// These tab-scoped values are tied to the signed-in account and must not cross logins.
+const CLIMA_ACCOUNT_SESSION_KEYS = [
+  "climaActiveLocation",
+  "climaActiveLocationUserId",
+  "climaPendingAssistantQuestion",
+  "climaSelectedCity",
+  "climaLatitude",
+  "climaLongitude",
+  "climaOnboardingLocation",
+  "climaWeatherSensitivities",
+  "climaNotificationPreferences",
+  "climaOnboardingComplete",
+  "climaUserName",
+];
+const CLIMA_SESSION_CHECK_INTERVAL_MS = 60 * 1000;
+let climaSessionMonitorTimer = null;
+let climaSessionMonitorRunning = false;
+
+function stopClimaSessionMonitor() {
+  if (climaSessionMonitorTimer !== null && typeof window.clearInterval === "function") {
+    window.clearInterval(climaSessionMonitorTimer);
+  }
+  climaSessionMonitorTimer = null;
+  climaSessionMonitorRunning = false;
+}
+
+function clearClimaAccountSessionState() {
+  try {
+    CLIMA_ACCOUNT_SESSION_KEYS.forEach((key) => sessionStorage.removeItem(key));
+  } catch (error) {
+    // A storage restriction must not prevent the server session from being cleared.
+  }
+
+  try {
+    // Remove only the old unscoped values; account-specific history remains isolated.
+    localStorage.removeItem("recentSearches");
+    localStorage.removeItem("climaUserName");
+  } catch (error) {
+    // The current account still relies on the server session for authentication.
+  }
+}
+
+function normalizeClimaAccountId(user) {
+  const rawId = user && user.id;
+  if (typeof rawId === "number" && Number.isSafeInteger(rawId) && rawId > 0) {
+    return String(rawId);
+  }
+  if (typeof rawId === "string" && /^[1-9]\d*$/.test(rawId)) {
+    const numericId = Number(rawId);
+    return Number.isSafeInteger(numericId) ? String(numericId) : null;
+  }
+  return null;
+}
 
 // Backend endpoint paths used by the authentication system.
 const AUTH_ENDPOINTS = {
@@ -40,6 +95,25 @@ function saveClimaUser(user) {
   // Never store a password in localStorage.
   delete safeUser.password;
 
+  const accountId = normalizeClimaAccountId(safeUser);
+  if (accountId) {
+    let previousAccountId = null;
+    try {
+      previousAccountId = localStorage.getItem(CLIMA_ACCOUNT_STATE_USER_KEY);
+    } catch (error) {
+      // The server session remains authoritative if localStorage is unavailable.
+    }
+
+    if (previousAccountId !== accountId) {
+      clearClimaAccountSessionState();
+      try {
+        localStorage.setItem(CLIMA_ACCOUNT_STATE_USER_KEY, accountId);
+      } catch (error) {
+        // Location resolution will reject an active selection without an owner marker.
+      }
+    }
+  }
+
   // Save the safe user data as JSON text.
   localStorage.setItem(CLIMA_USER_KEY, JSON.stringify(safeUser));
 
@@ -52,8 +126,15 @@ function saveClimaUser(user) {
 
 // Clear all locally cached Clima session data.
 function clearClimaSession() {
-  localStorage.removeItem(CLIMA_USER_KEY);
-  localStorage.removeItem(CLIMA_SESSION_KEY);
+  stopClimaSessionMonitor();
+  try {
+    localStorage.removeItem(CLIMA_USER_KEY);
+    localStorage.removeItem(CLIMA_SESSION_KEY);
+    localStorage.removeItem(CLIMA_ACCOUNT_STATE_USER_KEY);
+  } catch (error) {
+    // Continue clearing tab-scoped account state even if localStorage is unavailable.
+  }
+  clearClimaAccountSessionState();
 }
 
 
@@ -81,7 +162,9 @@ async function requestJson(url, options = {}) {
 
   // If the backend returns an error status, throw the error message.
   if (!response.ok) {
-    throw new Error(data.error || "Something went wrong. Please try again.");
+    const error = new Error(data.error || "Something went wrong. Please try again.");
+    error.status = response.status;
+    throw error;
   }
 
   // Return the successful JSON response.
@@ -101,6 +184,72 @@ async function getCurrentUserFromServer() {
   return data.user;
 }
 
+function clearAuthUnavailableNotice() {
+  if (typeof document.querySelector === "function") {
+    document.querySelector("[data-clima-auth-unavailable]")?.remove();
+  }
+  if (document.body) delete document.body.dataset.climaAuthUnavailable;
+}
+
+function showAuthUnavailableNotice() {
+  if (!document.body) return;
+  document.body.dataset.climaAuthUnavailable = "true";
+  if (typeof document.querySelector === "function" && document.querySelector("[data-clima-auth-unavailable]")) return;
+  if (typeof document.createElement !== "function" || typeof document.body.prepend !== "function") return;
+
+  const notice = document.createElement("div");
+  notice.dataset.climaAuthUnavailable = "true";
+  notice.setAttribute("role", "alert");
+  notice.textContent = "Clima could not verify your session right now. Please try again shortly.";
+  notice.style.cssText = "position:fixed;top:1rem;left:50%;transform:translateX(-50%);z-index:10000;max-width:calc(100vw - 2rem);padding:.75rem 1rem;border:1px solid #cbd5e1;border-radius:.75rem;background:#fff;color:#1f2937;box-shadow:0 8px 24px rgba(15,23,42,.14);font:500 14px Inter,Arial,sans-serif";
+  document.body.prepend(notice);
+}
+
+function redirectAfterSessionRejection() {
+  clearClimaSession();
+  const currentPath = window.location.pathname || "";
+  if (!/(^|\/)(login|signup)\.html$/i.test(currentPath)) {
+    const loginPath = /\/onboarding\/[^/]+$/i.test(currentPath) ? "../login.html?reason=session-expired" : "login.html?reason=session-expired";
+    if (typeof window.location.replace === "function") {
+      window.location.replace(loginPath);
+    } else {
+      window.location.href = loginPath;
+    }
+  }
+}
+
+function startClimaSessionMonitor() {
+  if (climaSessionMonitorRunning || typeof window.setInterval !== "function") return;
+  climaSessionMonitorRunning = true;
+
+  climaSessionMonitorTimer = window.setInterval(async () => {
+    try {
+      // This endpoint validates revocation and expiry without recording activity.
+      await requestJson(AUTH_ENDPOINTS.session, { method: "GET" });
+      clearAuthUnavailableNotice();
+    } catch (error) {
+      if (error.status === 401) {
+        redirectAfterSessionRejection();
+        return;
+      }
+      // A temporary database or server outage must not erase a valid local account cache.
+      showAuthUnavailableNotice();
+    }
+  }, CLIMA_SESSION_CHECK_INTERVAL_MS);
+}
+
+// An authenticated account without either location source resumes at the existing
+// location step; a valid active choice still takes priority over a blank profile.
+function getAuthenticatedLandingPath(user) {
+  const resolver = window.ClimaLocation;
+  if (!resolver || typeof resolver.resolve !== "function") {
+    return "onboarding/location.html";
+  }
+
+  const location = resolver.resolve(user);
+  return location.status === "none" ? "onboarding/location.html" : "app.html";
+}
+
 
 // If the user is already logged in and opens login/signup,
 // redirect them to the main app page.
@@ -109,8 +258,8 @@ async function redirectIfLoggedIn() {
     // Check whether a valid PHP session exists.
     const user = await getCurrentUserFromServer();
 
-    // If a user is found, send them to the dashboard.
-    if (user) window.location.href = "app.html";
+    // Incomplete accounts resume location selection before opening weather pages.
+    if (user) window.location.href = getAuthenticatedLandingPath(user);
   } catch (error) {
     // No active PHP session.
     // This is normal on login/signup pages, so the user stays there.
@@ -122,13 +271,28 @@ async function redirectIfLoggedIn() {
 async function requireClimaAuth() {
   try {
     // Ask the backend for the current logged-in user.
-    return await getCurrentUserFromServer();
+    const user = await getCurrentUserFromServer();
+    clearAuthUnavailableNotice();
+    startClimaSessionMonitor();
+    if (document.body?.dataset?.requireLocation === "true") {
+      const resolver = window.ClimaLocation;
+      const location = typeof resolver?.resolve === "function"
+        ? resolver.resolve(user)
+        : null;
+      if (!location || location.status === "none") {
+        window.location.href = "onboarding/location.html";
+        return null;
+      }
+    }
+    return user;
   } catch (error) {
-    // If there is no valid PHP session, clear local cache.
-    clearClimaSession();
-
-    // Redirect the user back to login.
-    window.location.href = "login.html";
+    if (error.status === 401) {
+      // Confirmed expiration or revocation clears only this account's browser state.
+      redirectAfterSessionRejection();
+    } else {
+      // Preserve the cached account when the server cannot currently verify its session.
+      showAuthUnavailableNotice();
+    }
 
     // Return null so other page logic can stop.
     return null;
@@ -146,8 +310,16 @@ function updateUserInterface(user) {
   const displayName = user.name || "Clima User";
   const displayEmail = user.email || "";
   const displayLocation = user.location || "No primary location set";
-  const displayActivity = user.activity || "Walking";
-  const displayTimezone = resolveUserTimeZone(user);
+  const displayActivity =
+    typeof user.activity === "string" && user.activity.trim()
+      ? user.activity.trim()
+      : "Not selected";
+  const displayLifestyle = Array.isArray(user.preferences?.activities)
+    ? user.preferences.activities
+        .filter((value) => typeof value === "string" && value.trim())
+        .join(", ") || "Not selected"
+    : "Not selected";
+  const displayTimezone = resolveUserTimeZone();
   const displayBio = user.bio || "No short bio added yet.";
 
   // Update all elements that display the user's name.
@@ -168,6 +340,11 @@ function updateUserInterface(user) {
   // Update all elements that display the user's main activity.
   document.querySelectorAll("[data-user-activity]").forEach((el) => {
     el.textContent = displayActivity;
+  });
+
+  // Lifestyle categories and the main daily activity are separate profile fields.
+  document.querySelectorAll("[data-user-lifestyle]").forEach((el) => {
+    el.textContent = displayLifestyle;
   });
 
   // Update all elements that display the user's timezone.
@@ -260,17 +437,15 @@ function updateUserAvatar(user, displayName) {
 }
 
 
-// Resolve the user's timezone.
-// If the backend provides a timezone, use it. Otherwise, detect it from the browser.
-function resolveUserTimeZone(user) {
-  // Use saved timezone if it exists.
-  if (user.timezone) return user.timezone;
-
-  // Detect browser timezone, with Europe/Vilnius as fallback.
-  const zone =
-    Intl.DateTimeFormat().resolvedOptions().timeZone || "Europe/Vilnius";
-
+// Resolve the device timezone from the browser without implying it belongs to the saved location.
+function resolveUserTimeZone() {
   try {
+    // The profile does not store a location timezone, so show the device timezone only.
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (typeof zone !== "string" || !zone.trim()) {
+      return "Device time zone unavailable";
+    }
+
     // Get a short timezone label such as GMT+3 or EEST.
     const parts = new Intl.DateTimeFormat("en-US", {
       timeZone: zone,
@@ -283,8 +458,8 @@ function resolveUserTimeZone(user) {
     // Return a readable timezone string.
     return shortName ? `${zone} (${shortName})` : zone;
   } catch (error) {
-    // If timezone formatting fails, return the timezone name only.
-    return zone;
+    // An unknown browser timezone should remain unavailable rather than showing a guessed value.
+    return "Device time zone unavailable";
   }
 }
 
@@ -441,9 +616,16 @@ function initLoginForm() {
 
     const finishLogin = (data) => {
       saveClimaUser(data.user);
-      showAuthMessage(message, "Welcome back. Opening your dashboard...", false);
+      const destination = getAuthenticatedLandingPath(data.user);
+      showAuthMessage(
+        message,
+        destination === "app.html"
+          ? "Welcome back. Opening your dashboard..."
+          : "Choose your primary location to continue setting up Clima.",
+        false,
+      );
       setTimeout(() => {
-        window.location.href = "app.html";
+        window.location.href = destination;
       }, 650);
     };
 
@@ -618,3 +800,18 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 });
+
+// Another tab can change or end the account while this tab still has requests in flight.
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+  window.addEventListener("storage", (event) => {
+    if (
+      event.key === CLIMA_ACCOUNT_STATE_USER_KEY &&
+      event.oldValue !== event.newValue
+    ) {
+      clearClimaAccountSessionState();
+      if (typeof window.location?.reload === "function") {
+        window.location.reload();
+      }
+    }
+  });
+}

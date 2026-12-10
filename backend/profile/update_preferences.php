@@ -5,17 +5,18 @@ declare(strict_types=1);
 // Load helper functions for JSON responses, user session checks, and database connection.
 require_once __DIR__ . '/../helpers/response.php';
 require_once __DIR__ . '/../helpers/user.php';
+require_once __DIR__ . '/../helpers/auth_security.php';
 require_once __DIR__ . '/../config/dbconnection.php';
 
 try {
-    // Allow only POST requests for saving preferences.
-    requirePost();
+    // Apply the shared same-origin and bounded JSON checks before touching preferences.
+    climaAuthValidateRequestMetadata($_SERVER);
 
     // Get the ID of the currently logged-in user.
     $userId = requireLoggedInUserId();
 
     // Read the JSON data sent from profile.js.
-    $data = readJsonBody();
+    $data = climaAuthReadRequestBody();
 
     $preferenceColumns = [
         'activities' => 'activities',
@@ -149,7 +150,9 @@ try {
         ],
     ]);
 
+} catch (ClimaAuthRequestException $error) {
+    jsonResponse(['error' => $error->getMessage()], $error->httpStatus);
 } catch (Throwable $error) {
-    error_log('Could not save profile preferences: ' . $error->getMessage());
+    climaAuthLogFailure('profile_preferences', $error);
     jsonResponse(['error' => 'Could not save preferences. Please try again.'], 500);
 }

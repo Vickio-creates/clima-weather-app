@@ -238,6 +238,116 @@ assertCondition(
     !array_key_exists('rainAmount', $missingPrecipitationDay)
 );
 
+$fullDayIntervals = [];
+foreach ([0, 3, 6, 9, 12, 15, 18, 21] as $hour) {
+    $temperatureByHour = [0 => 5.0, 3 => 7.0, 6 => 8.0, 9 => 10.0, 12 => 12.0, 15 => 13.0, 18 => 9.0, 21 => 7.0];
+    $temperature = $temperatureByHour[$hour];
+    $fullDayIntervals[] = [
+        'dt' => gmmktime($hour, 0, 0, 12, 8, 2026),
+        'main' => [
+            'temp' => $temperature,
+            'temp_max' => $hour === 15 ? 13.0 : $temperature,
+            'temp_min' => $hour === 3 ? 4.0 : $temperature,
+        ],
+        'weather' => [['main' => $hour === 12 ? 'Clouds' : 'Clear', 'description' => $hour === 12 ? 'overcast clouds' : 'clear sky']],
+        'pop' => $hour / 100,
+    ];
+}
+$fullDaySummary = climaAggregateDailyForecast($fullDayIntervals, 0)[0] ?? [];
+assertCondition(
+    'A full local day is identified from its complete three-hour interval coverage',
+    ($fullDaySummary['coverage'] ?? null) === 'complete'
+);
+assertCondition(
+    'Daily extrema use all actual values while the representative temperature remains the noon interval',
+    ($fullDaySummary['highTemp'] ?? null) === 13 &&
+    ($fullDaySummary['lowTemp'] ?? null) === 4 &&
+    ($fullDaySummary['temp'] ?? null) === 12
+);
+assertCondition(
+    'The Dashboard legacy forecast is projected from the same daily aggregate',
+    climaBuildLegacyDailyForecast([$fullDaySummary])[0] === [
+        'date' => '2026-12-08',
+        'temp' => 12,
+        'highTemp' => 13,
+        'lowTemp' => 4,
+        'condition' => 'Clouds',
+        'description' => 'overcast clouds',
+        'coverage' => 'complete',
+    ]
+);
+
+$partialDay = climaAggregateDailyForecast(array_slice($fullDayIntervals, 4), 0)[0] ?? [];
+assertCondition(
+    'A forecast beginning at local noon is marked partial rather than a full-day summary',
+    ($partialDay['coverage'] ?? null) === 'partial'
+);
+
+// Forty three-hour intervals can span six local calendar dates when the first interval is late in the day.
+$sixDateIntervals = [];
+$sixDateStart = gmmktime(18, 0, 0, 11, 8, 2026);
+for ($index = 0; $index < 40; $index++) {
+    $sixDateIntervals[] = [
+        'dt' => $sixDateStart + ($index * 3 * 3600),
+        'main' => ['temp' => 7.0],
+        'weather' => [['main' => 'Clouds', 'description' => 'cloudy']],
+    ];
+}
+$sixDateSummaries = climaAggregateDailyForecast($sixDateIntervals, 7200);
+$sixDateLegacyForecast = climaBuildLegacyDailyForecast($sixDateSummaries);
+assertCondition(
+    'All six local dates represented by the available provider intervals are retained',
+    count($sixDateSummaries) === 6 && count($sixDateLegacyForecast) === 6
+);
+assertCondition(
+    'Partial first and final forecast dates remain present in the Dashboard projection',
+    ($sixDateSummaries[0]['coverage'] ?? null) === 'partial' &&
+    ($sixDateSummaries[5]['coverage'] ?? null) === 'partial' &&
+    ($sixDateLegacyForecast[0]['date'] ?? null) === '2026-11-08' &&
+    ($sixDateLegacyForecast[5]['date'] ?? null) === '2026-11-13'
+);
+
+$oneSidedExtremes = climaAggregateDailyForecast([[
+    'dt' => gmmktime(12, 0, 0, 12, 9, 2026),
+    'main' => ['temp' => null, 'temp_max' => 8],
+    'weather' => [['main' => 'Clouds', 'description' => 'cloudy']],
+]], 0)[0] ?? [];
+assertCondition(
+    'A missing low remains unavailable instead of being copied from the high',
+    ($oneSidedExtremes['highTemp'] ?? null) === 8 && ($oneSidedExtremes['lowTemp'] ?? null) === null
+);
+
+$glanceAt = gmmktime(14, 0, 0, 12, 10, 2026);
+$glanceItems = [
+    ['dt' => gmmktime(9, 0, 0, 12, 10, 2026), 'main' => ['temp' => 8], 'weather' => [['main' => 'Clouds', 'description' => 'cloudy']]],
+    ['dt' => gmmktime(12, 0, 0, 12, 10, 2026), 'main' => ['temp' => 10], 'weather' => [['main' => 'Clear', 'description' => 'clear sky']]],
+    ['dt' => gmmktime(15, 0, 0, 12, 10, 2026), 'main' => ['temp' => 11], 'weather' => [['main' => 'Rain', 'description' => 'light rain']]],
+    ['dt' => gmmktime(18, 0, 0, 12, 10, 2026), 'main' => ['temp' => 9], 'weather' => [['main' => 'Clouds', 'description' => 'cloudy']]],
+    ['dt' => gmmktime(21, 0, 0, 12, 10, 2026), 'main' => ['temp' => 7], 'weather' => [['main' => 'Clear', 'description' => 'clear sky']]],
+];
+$glance = climaBuildTodayGlance($glanceItems, 0, $glanceAt);
+assertCondition(
+    'Elapsed morning is unavailable while the remaining afternoon interval stays available',
+    ($glance[0]['temperature'] ?? null) === null && ($glance[1]['temperature'] ?? null) === 11.0
+);
+assertCondition(
+    'Future evening and night periods use the remaining local-date intervals',
+    ($glance[2]['temperature'] ?? null) === 9.0 && ($glance[3]['temperature'] ?? null) === 7.0
+);
+
+$originalTimezone = date_default_timezone_get();
+date_default_timezone_set('Pacific/Honolulu');
+$utcTextDate = climaAggregateDailyForecast([[
+    'dt_txt' => '2026-12-10 01:00:00',
+    'main' => ['temp' => 3],
+    'weather' => [['main' => 'Clouds', 'description' => 'cloudy']],
+]], -3 * 3600)[0] ?? [];
+date_default_timezone_set($originalTimezone);
+assertCondition(
+    'UTC text timestamps retain the correct location-local date regardless of server timezone',
+    ($utcTextDate['date'] ?? null) === '2026-12-09'
+);
+
 echo "\nVerification Summary: {$passedTests} of {$totalTests} tests passed.\n";
 
 exit($passedTests === $totalTests ? 0 : 1);

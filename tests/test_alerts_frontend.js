@@ -59,7 +59,8 @@ function response(payload, status = 200) {
   return { ok: status >= 200 && status < 300, status, json: async () => payload };
 }
 
-function createPage({ active = null, user = { location: "Klaipėda, Lithuania" }, fetch }) {
+function createPage({ active = null, activeOwnerId = null, user = { id: 21, location: "Klaipėda, Lithuania" }, fetch }) {
+  const authenticatedUser = { id: 21, ...user };
   const elements = new Map();
   const overview = new FakeElement("overview");
   const ids = [
@@ -76,21 +77,25 @@ function createPage({ active = null, user = { location: "Klaipėda, Lithuania" }
     createElement() { return new FakeElement(); },
   };
   const sessionValues = new Map();
-  if (active !== null) sessionValues.set("climaActiveLocation", JSON.stringify(active));
+  if (active !== null) {
+    sessionValues.set("climaActiveLocation", JSON.stringify(active));
+    sessionValues.set("climaActiveLocationUserId", String(activeOwnerId ?? authenticatedUser.id));
+  }
   const sessionStorage = {
     getItem(key) { return sessionValues.has(key) ? sessionValues.get(key) : null; },
     setItem(key, value) { sessionValues.set(key, String(value)); },
+    removeItem(key) { sessionValues.delete(key); },
   };
   const window = {
     sessionStorage,
     location: { href: "" },
     lucide: { createIcons() {} },
   };
-  vm.runInNewContext(source, {
+  const context = {
     window,
     document,
     fetch,
-    requireClimaAuth: async () => user,
+    requireClimaAuth: async () => authenticatedUser,
     AbortController,
     URLSearchParams,
     Intl,
@@ -99,7 +104,9 @@ function createPage({ active = null, user = { location: "Klaipėda, Lithuania" }
     Object,
     String,
     Math,
-  });
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(root, "scripts/location-context.js"), "utf8"), context);
+  vm.runInNewContext(source, context);
   return { document, elements, sessionStorage, window };
 }
 
@@ -141,7 +148,8 @@ async function run() {
   assert.equal(calls[0].options.credentials, "include");
   assert.equal(calls[1].options.credentials, "include");
   assert.deepEqual(JSON.parse(calls[1].options.body), {
-    weather: { available: true, temperature: 6, windSpeed: 15, condition: "Clouds" },
+    locationSource: "active",
+    location: { city: "Berlin" },
   });
   assert.equal(activePage.sessionStorage.getItem("climaActiveLocation"), storedActive);
   assert.equal(activePage.elements.get("alerts-overview-heading").textContent, "Clima advisories detected");
@@ -150,8 +158,8 @@ async function run() {
   calls = [];
   const gpsPage = createPage({
     active: { city: "Vilnius", country: "Lithuania", display: "My GPS location", lat: 54.6872, lon: 25.2797 },
-    fetch: async (url) => {
-      calls.push(url);
+    fetch: async (url, options) => {
+      calls.push({ url, options });
       return url.startsWith("api.php?") ? response(weather) : response({
         success: true,
         sourceClassification: "clima_generated_advisory",
@@ -160,16 +168,20 @@ async function run() {
     },
   });
   await initialize(gpsPage);
-  assert.match(calls[0], /lat=54\.6872/);
-  assert.match(calls[0], /lon=25\.2797/);
+  assert.match(calls[0].url, /lat=54\.6872/);
+  assert.match(calls[0].url, /lon=25\.2797/);
+  assert.deepEqual(JSON.parse(calls[1].options.body), {
+    locationSource: "active",
+    location: { lat: 54.6872, lon: 25.2797, city: "Vilnius" },
+  });
   assert.equal(gpsPage.elements.get("alerts-overview-heading").textContent, "Weather alerts are turned off");
 
   calls = [];
   const coordinateOnlyPage = createPage({
     active: { display: "Current location", lat: 0, lon: 0 },
     user: { location: "Klaipėda, Lithuania" },
-    fetch: async (url) => {
-      calls.push(url);
+    fetch: async (url, options) => {
+      calls.push({ url, options });
       return url.startsWith("api.php?") ? response(weather) : response({
         success: true,
         sourceClassification: "clima_generated_advisory",
@@ -178,9 +190,13 @@ async function run() {
     },
   });
   await initialize(coordinateOnlyPage);
-  assert.match(calls[0], /lat=0/);
-  assert.match(calls[0], /lon=0/);
-  assert.doesNotMatch(calls[0], /city=/);
+  assert.match(calls[0].url, /lat=0/);
+  assert.match(calls[0].url, /lon=0/);
+  assert.doesNotMatch(calls[0].url, /city=/);
+  assert.deepEqual(JSON.parse(calls[1].options.body), {
+    locationSource: "active",
+    location: { lat: 0, lon: 0 },
+  });
   assert.equal(coordinateOnlyPage.elements.get("alerts-location-name").textContent, "Berlin");
 
   calls = [];
@@ -212,6 +228,25 @@ async function run() {
   assert.equal(noAlertCard.className, "alerts-empty-card");
   assert.equal(noAlertCard.children[0].children[0].attributes["data-lucide"], "shield-check");
   assert.match(noAlertCard.children[1].children[0].textContent, /No current advisories/);
+
+  calls = [];
+  const accountSwitchPage = createPage({
+    active: { city: "Paris", country: "France" },
+    activeOwnerId: 20,
+    user: { id: 21, location: "Vilnius, Lithuania" },
+    fetch: async (url) => {
+      calls.push(url);
+      return url.startsWith("api.php?") ? response(weather) : response({
+        success: true,
+        sourceClassification: "clima_generated_advisory",
+        evaluation: evaluation("complete", []),
+      });
+    },
+  });
+  await initialize(accountSwitchPage);
+  assert.match(calls[0], /city=Vilnius/);
+  assert.equal(accountSwitchPage.sessionStorage.getItem("climaActiveLocation"), null);
+  console.log("[PASS] Alerts resolve a stale prior-account active location to the authenticated user's profile location");
 
   calls = [];
   const noLocationPage = createPage({ user: { location: "" }, fetch: async () => { calls.push("unexpected"); } });

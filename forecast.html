@@ -20,7 +20,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@100..900&amp;display=swap" rel="stylesheet" />
 </head>
-<body class="clima-app-page">
+<body class="clima-app-page" data-require-location="true">
     <div class="app-shell forecast-shell">
         <aside class="app-sidebar" aria-label="Main sidebar navigation">
             <a href="app.html" class="sidebar-brand" aria-label="Clima Home">
@@ -132,14 +132,14 @@
                         <section class="forecast-section" aria-labelledby="rain-outlook-heading">
                             <div class="forecast-section-heading">
                                 <div>
-                                    <h2 id="rain-outlook-heading">Rain Outlook</h2>
-                                    <p>Chance of precipitation over the next forecast intervals.</p>
+                                    <h2 id="rain-outlook-heading">Precipitation Outlook</h2>
+                                    <p>Chance of precipitation in each available three-hour forecast interval.</p>
                                 </div>
                             </div>
                             <div class="forecast-card rain-outlook-card">
-                                <p class="rain-outlook-scale-note">Bar height uses a shared 0–100% scale.</p>
+                                <p class="rain-outlook-scale-note">Bar height shows the reported chance for each three-hour interval on a shared 0–100% scale.</p>
                                 <div id="rain-outlook-chart" class="rain-outlook-chart">
-                                    <p class="forecast-empty">Rain outlook is loading…</p>
+                                    <p class="forecast-empty">Precipitation outlook is loading…</p>
                                 </div>
                             </div>
                         </section>

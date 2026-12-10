@@ -5,6 +5,7 @@ const vm = require("node:vm");
 let activeLocation = null;
 const elements = new Map();
 const requests = [];
+let currentUser = { id: 7, location: "Vilnius, Lithuania" };
 const weather = {
   city: "Nantes",
   country: "France",
@@ -32,8 +33,9 @@ const context = {
   encodeURIComponent,
   sessionStorage: {
     getItem(key) {
-      assert.equal(key, "climaActiveLocation");
-      return activeLocation;
+      if (key === "climaActiveLocation") return activeLocation;
+      if (key === "climaActiveLocationUserId") return activeLocation === null ? null : "7";
+      assert.fail(`Unexpected session storage key: ${key}`);
     },
   },
   document: {
@@ -47,14 +49,18 @@ const context = {
   },
   window: {
     sessionStorage: {
-      getItem() { return activeLocation; },
+      getItem(key) {
+        if (key === "climaActiveLocation") return activeLocation;
+        if (key === "climaActiveLocationUserId") return activeLocation === null ? null : "7";
+        return null;
+      },
       setItem() {},
     },
-    getClimaUser() { return { location: "Vilnius, Lithuania" }; },
+    getClimaUser() { return currentUser; },
   },
   AbortController,
   URLSearchParams,
-  requireClimaAuth: async () => ({ location: "Vilnius, Lithuania" }),
+  requireClimaAuth: async () => currentUser,
   async fetch(url, init = {}) {
     requests.push({ url, init });
     if (url.startsWith("api.php?")) {
@@ -106,10 +112,22 @@ async function checkInvalidActiveLocation() {
   console.log("[PASS] Invalid explicit GPS location does not fall back to profile or city weather");
 }
 
+async function checkMissingLocation() {
+  requests.length = 0;
+  activeLocation = null;
+  currentUser = { id: 7, location: "" };
+  await context.loadRecommendationsFromPython();
+  assert.equal(requests.length, 0, "no weather or recommendation requests are sent without a location");
+  assert.match(elements.get("#recommendations-status").textContent, /Select a location/i);
+  currentUser = { id: 7, location: "Vilnius, Lithuania" };
+  console.log("[PASS] No active or primary location stops recommendation weather requests with clear guidance");
+}
+
 async function main() {
   await checkActiveGpsRequest();
   await checkProfileFallback();
   await checkInvalidActiveLocation();
+  await checkMissingLocation();
 
   for (const [file, bodyExpression] of [
     ["scripts/app.js", /body:\s*JSON\.stringify\(locationRequest\)/],
@@ -143,7 +161,7 @@ async function main() {
   assert.doesNotMatch(recommendationsSource, /No rain detail available|Clima generated your daily recommendation/);
   console.log("[PASS] Assistant preserves the original city identity and Dashboard recent searches preserve GPS pairs");
   console.log("[PASS] Dashboard, Forecast, and Assistant callers send location identity instead of weather measurements");
-  console.log("\n5 passed; 0 failed.");
+  console.log("\n6 passed; 0 failed.");
 }
 
 main().catch((error) => {

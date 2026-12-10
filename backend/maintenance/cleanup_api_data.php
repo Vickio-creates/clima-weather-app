@@ -10,24 +10,27 @@ if (PHP_SAPI !== 'cli') {
 
 require_once __DIR__ . '/../config/dbconnection.php';
 require_once __DIR__ . '/../helpers/api_rate_limits.php';
+require_once __DIR__ . '/../helpers/login_attempts.php';
 
 try {
     // Reuse the application's PDO setup so cleanup follows the same database configuration.
     $pdo = getPDO();
     $deletedRows = climaCleanupExpiredApiData($pdo, 500);
+    $loginAttemptRows = climaCleanupExpiredLoginAttempts($pdo, 500);
     $cacheRows = $deletedRows['cache_rows'] ?? null;
     $rateLimitRows = $deletedRows['rate_limit_rows'] ?? null;
 
-    if (!is_int($cacheRows) || !is_int($rateLimitRows)) {
+    if (!is_int($cacheRows) || !is_int($rateLimitRows) || !is_int($loginAttemptRows)) {
         throw new RuntimeException('The cleanup helper returned an unexpected result.');
     }
 
     fwrite(
         STDOUT,
         sprintf(
-            "Removed %d expired weather cache entries and %d expired rate-limit counters.\n",
+            "Removed %d expired weather cache entries, %d rate-limit counters, and %d stale login-attempt records.\n",
             $cacheRows,
-            $rateLimitRows
+            $rateLimitRows,
+            $loginAttemptRows
         )
     );
     exit(0);

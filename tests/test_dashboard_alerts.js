@@ -19,7 +19,6 @@ class FakeElement {
 
 const root = path.resolve(__dirname, "..");
 const source = fs.readFileSync(path.join(root, "scripts/app.js"), "utf8");
-const weather = { temperature: 6, windSpeed: 15, condition: "Clouds" };
 const advisory = {
   type: "strong_wind",
   severity: "high",
@@ -57,17 +56,40 @@ function createDashboard(fetch) {
     querySelector(selector) { return elements.get(selector) || null; },
     createElement() { return new FakeElement(); },
   };
-  const window = { lucide: { createIcons() {} }, location: { href: "" } };
+  const sessionValues = new Map();
+  const sessionStorage = {
+    getItem(key) { return sessionValues.get(key) ?? null; },
+    setItem(key, value) { sessionValues.set(key, String(value)); },
+    removeItem(key) { sessionValues.delete(key); },
+  };
+  const localValues = new Map([["climaAccountStateUserId", "21"]]);
+  const localStorage = {
+    getItem(key) { return localValues.get(key) ?? null; },
+    setItem(key, value) { localValues.set(key, String(value)); },
+  };
+  const window = { lucide: { createIcons() {} }, location: { href: "" }, sessionStorage, localStorage };
   const context = vm.createContext({
     document,
     window,
+    sessionStorage,
+    localStorage,
     lucide: window.lucide,
     fetch,
     URLSearchParams,
     console,
   });
+  vm.runInContext(fs.readFileSync(path.join(root, "scripts/location-context.js"), "utf8"), context);
   vm.runInContext(source, context);
-  return { context, elements, window };
+  vm.runInContext("dashboardAuthenticatedUser = { id: 21, location: 'Klaipėda, Lithuania' }", context);
+  return { context, elements, window, localStorage };
+}
+
+function evaluateDashboardAlerts(dashboard, weatherRequestId) {
+  const locationRequestKey = vm.runInContext(
+    "window.ClimaLocation.resolve(dashboardAuthenticatedUser).requestKey",
+    dashboard.context,
+  );
+  return dashboard.context.evaluateDashboardAlerts(weatherRequestId, locationRequestKey);
 }
 
 function successfulEvaluation(result) {
@@ -92,24 +114,40 @@ async function run() {
     return response(successfulEvaluation(evaluation("complete", [advisory])));
   });
   vm.runInContext("dashboardWeatherRequestId = 1", advisoryDashboard.context);
-  await advisoryDashboard.context.evaluateDashboardAlerts(weather, 1);
-  assert.equal(calls.length, 1, "alert evaluation reuses weather data without an api.php request");
+  await evaluateDashboardAlerts(advisoryDashboard, 1);
+  assert.equal(calls.length, 1, "Dashboard does not make a duplicate browser weather request for alert evaluation");
   assert.equal(calls[0].url, "backend/alerts/generate.php");
   assert.equal(calls[0].options.method, "POST");
   assert.equal(calls[0].options.credentials, "include");
   assert.deepEqual(JSON.parse(calls[0].options.body), {
-    weather: { available: true, temperature: 6, windSpeed: 15, condition: "Clouds" },
+    locationSource: "profile",
   });
   assert.equal(advisoryDashboard.elements.get("#dashboard-alert-count").textContent, "1");
   assert.equal(advisoryDashboard.elements.get("#dashboard-alert-count").hidden, false);
   assert.match(advisoryDashboard.elements.get("#dashboard-alert-message").textContent, /Secure loose outdoor objects/);
   assert.match(advisoryDashboard.elements.get("#dashboard-alert-link").attributes["aria-label"], /1 current advisory/);
 
+  const activeLocationDashboard = createDashboard(async (url, options) => {
+    calls.push({ url, options });
+    return response(successfulEvaluation(evaluation("complete")));
+  });
+  activeLocationDashboard.window.sessionStorage.setItem("climaActiveLocation", JSON.stringify({
+    city: "Paris", query: "Paris Search", country: "France",
+  }));
+  activeLocationDashboard.window.sessionStorage.setItem("climaActiveLocationUserId", "21");
+  vm.runInContext("dashboardWeatherRequestId = 1", activeLocationDashboard.context);
+  calls = [];
+  await evaluateDashboardAlerts(activeLocationDashboard, 1);
+  assert.deepEqual(JSON.parse(calls[0].options.body), {
+    locationSource: "active",
+    location: { city: "Paris Search" },
+  });
+
   const noAdvisoryDashboard = createDashboard(async () =>
     response(successfulEvaluation(evaluation("complete"))),
   );
   vm.runInContext("dashboardWeatherRequestId = 1", noAdvisoryDashboard.context);
-  await noAdvisoryDashboard.context.evaluateDashboardAlerts(weather, 1);
+  await evaluateDashboardAlerts(noAdvisoryDashboard, 1);
   assert.equal(noAdvisoryDashboard.elements.get("#dashboard-alert-count").hidden, true);
   assert.equal(noAdvisoryDashboard.elements.get("#dashboard-alert-title").textContent, "No Current Advisories");
 
@@ -117,9 +155,10 @@ async function run() {
     response(successfulEvaluation(evaluation("disabled"))),
   );
   vm.runInContext("dashboardWeatherRequestId = 1", disabledDashboard.context);
-  await disabledDashboard.context.evaluateDashboardAlerts(weather, 1);
+  await evaluateDashboardAlerts(disabledDashboard, 1);
   assert.equal(disabledDashboard.elements.get("#dashboard-alert-count").hidden, true);
-  assert.equal(disabledDashboard.elements.get("#dashboard-alert-title").textContent, "Weather alerts are turned off");
+  assert.equal(disabledDashboard.elements.get("#dashboard-alert-title").textContent, "Weather alerts disabled");
+  assert.equal(disabledDashboard.elements.get("#dashboard-alert-message").textContent, "Enable weather alerts in Profile.");
 
   const unsupportedDashboard = createDashboard(async () =>
     response(successfulEvaluation(evaluation("incomplete", [], {
@@ -128,11 +167,11 @@ async function run() {
   );
   vm.runInContext(`
     dashboardWeatherRequestId = 1;
-    dashboardAuthenticatedUser = { notifications: { types: {
+    dashboardAuthenticatedUser = { id: 21, location: 'Klaipėda, Lithuania', notifications: { types: {
       weatherAlerts: true, weatherAlertTypes: ["strong_wind", "heavy_rain"]
     } } };
   `, unsupportedDashboard.context);
-  await unsupportedDashboard.context.evaluateDashboardAlerts(weather, 1);
+  await evaluateDashboardAlerts(unsupportedDashboard, 1);
   assert.equal(unsupportedDashboard.elements.get("#dashboard-alert-title").textContent, "No Advisories for Supported Types");
   assert.match(unsupportedDashboard.elements.get("#dashboard-alert-message").textContent, /Heavy rain alerts are not available yet/);
   assert.equal(unsupportedDashboard.elements.get("#dashboard-alert-count").hidden, true);
@@ -143,25 +182,35 @@ async function run() {
     }))),
   );
   vm.runInContext("dashboardWeatherRequestId = 1", missingDashboard.context);
-  await missingDashboard.context.evaluateDashboardAlerts(weather, 1);
+  await evaluateDashboardAlerts(missingDashboard, 1);
   assert.equal(missingDashboard.elements.get("#dashboard-alert-title").textContent, "Alert Check Incomplete");
   assert.match(missingDashboard.elements.get("#dashboard-alert-message").textContent, /wind speed/);
 
   const failureDashboard = createDashboard(async () => response({ success: false }, 503));
   vm.runInContext("dashboardWeatherRequestId = 1", failureDashboard.context);
-  await failureDashboard.context.evaluateDashboardAlerts(weather, 1);
+  await evaluateDashboardAlerts(failureDashboard, 1);
   assert.equal(failureDashboard.elements.get("#dashboard-alert-title").textContent, "Alert Check Unavailable");
   assert.equal(failureDashboard.elements.get("#dashboard-alert-count").hidden, true);
 
   let finishAlertRequest;
   const staleDashboard = createDashboard(() => new Promise((resolve) => { finishAlertRequest = resolve; }));
   vm.runInContext("dashboardWeatherRequestId = 1", staleDashboard.context);
-  const pending = staleDashboard.context.evaluateDashboardAlerts(weather, 1);
+  const pending = evaluateDashboardAlerts(staleDashboard, 1);
   vm.runInContext("dashboardWeatherRequestId = 2; setDashboardWeatherLoading('Vilnius')", staleDashboard.context);
   finishAlertRequest(response(successfulEvaluation(evaluation("complete", [advisory]))));
   await pending;
   assert.equal(staleDashboard.elements.get("#dashboard-alert-count").hidden, true);
   assert.equal(staleDashboard.elements.get("#dashboard-alert-title").textContent, "Checking current weather");
+
+  let finishAccountAlert;
+  const accountSwitchDashboard = createDashboard(() => new Promise((resolve) => { finishAccountAlert = resolve; }));
+  vm.runInContext("dashboardWeatherRequestId = 1", accountSwitchDashboard.context);
+  const accountPending = evaluateDashboardAlerts(accountSwitchDashboard, 1);
+  accountSwitchDashboard.localStorage.setItem("climaAccountStateUserId", "22");
+  finishAccountAlert(response(successfulEvaluation(evaluation("complete", [advisory]))));
+  await accountPending;
+  assert.equal(accountSwitchDashboard.elements.get("#dashboard-alert-count").hidden, true);
+  console.log("[PASS] A pending alert response is discarded immediately after the account marker changes");
 
   let deduplicatedCalls = 0;
   const duplicateDashboard = createDashboard(async () => {
@@ -170,8 +219,8 @@ async function run() {
   });
   vm.runInContext("dashboardWeatherRequestId = 1", duplicateDashboard.context);
   await Promise.all([
-    duplicateDashboard.context.evaluateDashboardAlerts(weather, 1),
-    duplicateDashboard.context.evaluateDashboardAlerts(weather, 1),
+    evaluateDashboardAlerts(duplicateDashboard, 1),
+    evaluateDashboardAlerts(duplicateDashboard, 1),
   ]);
   assert.equal(deduplicatedCalls, 1, "one weather-loading cycle triggers one alert evaluation");
 

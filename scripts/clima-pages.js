@@ -129,7 +129,8 @@ function initProfileEdit(user) {
   locationCityInput.value = currentLocation.city;
   setCountrySelectValue(locationCountryInput, currentLocation.country);
   setProfileEditLocationSummary(currentUser.location);
-  activityInput.value = currentUser.activity || "Walking";
+  activityInput.value =
+    typeof currentUser.activity === "string" ? currentUser.activity : "";
 
   // Fill the short bio field.
   if (bioInput) {

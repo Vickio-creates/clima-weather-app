@@ -34,6 +34,8 @@ try:
         get_clothing_advice,
         get_rain_advice,
         get_outdoor_advice,
+        combine_current_rain_with_forecast,
+        classify_forecast_precipitation,
         is_rainy_condition,
         is_forecast_precipitation_condition,
         is_forecast_rain_condition,
@@ -53,6 +55,8 @@ except ImportError:
         get_clothing_advice,
         get_rain_advice,
         get_outdoor_advice,
+        combine_current_rain_with_forecast,
+        classify_forecast_precipitation,
         is_rainy_condition,
         is_forecast_precipitation_condition,
         is_forecast_rain_condition,
@@ -170,6 +174,75 @@ NON_LOCATION_PHRASES = frozenset({
 WEATHER_CONTEXT_INTENTS = frozenset({
     "current_weather", "forecast", "rain", "clothing", "outdoor", "alerts", "explanation",
 })
+DATE_INHERITABLE_INTENTS = frozenset({
+    "current_weather", "forecast", "rain", "clothing", "outdoor",
+})
+CONTEXT_PRESERVING_INTENTS = frozenset({
+    "current_weather", "forecast", "rain", "clothing", "outdoor", "alerts",
+})
+
+
+def _turn_weather_context(turn):
+    """Return only a decoded weather-context object supplied with a history turn."""
+    if not isinstance(turn, dict):
+        return {}
+    context = turn.get("weather_context")
+    return context if isinstance(context, dict) else {}
+
+
+def _turn_assistant_context(turn):
+    """Read the bounded conversation snapshot saved alongside a historical answer."""
+    assistant_context = _turn_weather_context(turn).get("assistant_context")
+    return assistant_context if isinstance(assistant_context, dict) else {}
+
+
+def _contextual_snapshot(turn, resolved_intent=None):
+    """Adapt new structured history and older card-only history to one small shape."""
+    stored = _turn_assistant_context(turn)
+    if stored:
+        snapshot = dict(stored)
+        context_intent = snapshot.get("context_intent")
+        if context_intent in CONTEXT_PRESERVING_INTENTS:
+            snapshot["context_intent"] = context_intent
+            return snapshot
+
+    weather_context = _turn_weather_context(turn)
+    cards = weather_context.get("recommendation_cards")
+    cards = cards if isinstance(cards, list) else []
+    location = None
+    date_context = None
+    for card in cards:
+        if not isinstance(card, dict):
+            continue
+        if location is None and isinstance(card.get("location"), dict):
+            location = dict(card["location"])
+        if date_context is None and isinstance(card.get("date_context"), dict):
+            date_context = dict(card["date_context"])
+
+    display = weather_context.get("location")
+    if location is None and isinstance(display, str) and display.strip():
+        city = display.split(",", 1)[0].strip()
+        if city:
+            location = {"city": city, "display": display[:180]}
+
+    context_intent = resolved_intent
+    if context_intent not in CONTEXT_PRESERVING_INTENTS:
+        context_intent = None
+
+    snapshot = {"context_intent": context_intent}
+    if location:
+        snapshot["location"] = location
+    if date_context:
+        snapshot["date_context"] = date_context
+    summary = weather_context.get("weather_summary")
+    if isinstance(summary, dict):
+        snapshot["weather_summary"] = summary
+    if cards:
+        snapshot["recommendation_cards"] = cards
+    reasons = weather_context.get("recommendation_reasons")
+    if isinstance(reasons, dict):
+        snapshot["recommendation_reasons"] = reasons
+    return snapshot
 
 
 def normalize_acknowledgment_text(text):
@@ -300,6 +373,13 @@ def parse_iso_calendar_date(value):
         return None
 
 
+def format_readable_weather_date(value):
+    """Keep ISO dates for identity while showing compact dates in user-facing text."""
+    parsed = parse_iso_calendar_date(value)
+    month_names = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+    return f"{parsed.day} {month_names[parsed.month - 1]} {parsed.year}" if parsed is not None else None
+
+
 def forecast_date_expression(prompt):
     """Return a single date phrase for wording only; date selection remains in the resolver."""
     if not isinstance(prompt, str):
@@ -411,15 +491,80 @@ def is_clear_weather_follow_up(prompt):
     return bool(re.match(r"^(and|what about|how about|what of)\b", normalized))
 
 
+def is_date_only_follow_up(prompt):
+    """Recognize a short date change without a new weather topic."""
+    if not isinstance(prompt, str):
+        return False
+
+    normalized = re.sub(r"[^\w\s]", " ", prompt.lower(), flags=re.UNICODE)
+    normalized = re.sub(r"\s+", " ", normalized).strip()
+    if not normalized or len(normalized.split()) > 8:
+        return False
+
+    expressions = list(FORECAST_DATE_PATTERN.finditer(normalized))
+    if len(expressions) != 1:
+        return False
+
+    # Remove the date and conversational filler. Any remaining word is a topic or
+    # other detail, which must be allowed to use the normal explicit-intent rules.
+    expression = expressions[0]
+    remainder = f"{normalized[:expression.start()]} {normalized[expression.end():]}"
+    remainder = re.sub(
+        r"\b(and|what|about|how|of|on|for|the|next|this|then)\b",
+        " ",
+        remainder,
+    )
+    return not re.sub(r"\s+", "", remainder)
+
+
+def is_contextual_explanation_follow_up(prompt):
+    """Separate brief questions about a previous answer from weather-science questions."""
+    if not isinstance(prompt, str):
+        return False
+
+    normalized = re.sub(r"[^\w\s]", " ", prompt.lower(), flags=re.UNICODE)
+    normalized = re.sub(r"\s+", " ", normalized).strip()
+    words = normalized.split()
+    if not words or words[0] != "why" or len(words) > 10:
+        return False
+
+    reference_words = {
+        "that", "this", "recommend", "recommended", "recommendation", "advice",
+        "suggest", "suggested", "suggestion", "suitable", "appropriate",
+        "assessment", "guidance", "warning", "good", "okay",
+    }
+    if normalized == "why":
+        return True
+    if not reference_words.intersection(words):
+        return False
+
+    # Questions about measured atmospheric effects still use the existing live-data explanation.
+    measurement_words = {
+        "feel", "feels", "feeling", "temperature", "temp", "humidity", "humid",
+        "wind", "breeze", "colder", "warmer", "rain", "raining", "snow",
+        "cloud", "cloudy", "sunny", "forecast", "pressure",
+    }
+    recommendation_words = {
+        "recommend", "recommended", "recommendation", "advice", "suggest",
+        "suggested", "suggestion", "suitable", "appropriate", "assessment", "guidance",
+    }
+    return not (
+        measurement_words.intersection(words)
+        and not recommendation_words.intersection(words)
+    )
+
+
 def find_previous_dated_weather_context(history, location_local_date, forecast):
-    """Find the latest dated weather topic while skipping acknowledgments and linked follow-ups."""
+    """Find a dated weather topic while preserving it across acknowledgments and explanations."""
     if not isinstance(history, list):
         return None
+
+    forecast_rows = forecast if isinstance(forecast, list) else []
 
     pending_date_resolution = None
     pending_date_expression = None
     pending_topic_intent = None
-    inheritable_intents = {"rain", "forecast", "current_weather"}
+    inheritable_intents = {"rain", "forecast", "current_weather", "clothing", "outdoor"}
 
     for index in range(len(history) - 1, -1, -1):
         turn = history[index]
@@ -429,10 +574,45 @@ def find_previous_dated_weather_context(history, location_local_date, forecast):
         previous_prompt = turn.get("prompt", "")
         if not isinstance(previous_prompt, str):
             return None
-        if is_acknowledgment(previous_prompt):
+        bridge_turn = is_acknowledgment(previous_prompt) or is_contextual_explanation_follow_up(previous_prompt)
+        stored_context = _contextual_snapshot(turn)
+        stored_intent = stored_context.get("context_intent")
+        stored_date_context = stored_context.get("date_context")
+
+        # A compact absolute date in the saved snapshot survives an acknowledgment or
+        # explanation without depending on the browser's current day or timezone.
+        if (
+            bridge_turn
+            and stored_intent in inheritable_intents
+            and isinstance(stored_date_context, dict)
+            and stored_date_context.get("type") == "forecast"
+            and parse_iso_calendar_date(stored_date_context.get("date")) is not None
+        ):
+            stored_date = parse_iso_calendar_date(stored_date_context["date"]).isoformat()
+            exact_record = next(
+                (
+                    record for record in forecast_rows
+                    if isinstance(record, dict)
+                    and parse_iso_calendar_date(record.get("date")) is not None
+                    and parse_iso_calendar_date(record.get("date")).isoformat() == stored_date
+                ),
+                None,
+            )
+            return {
+                "intent": stored_intent,
+                "date_resolution": {
+                    "requested": True,
+                    "date": stored_date,
+                    "available": exact_record is not None,
+                    **({"record": exact_record} if exact_record is not None else {"reason": "date_not_in_forecast"}),
+                },
+                "date_expression": stored_date,
+            }
+
+        if bridge_turn:
             continue
 
-        previous_intent = classify_intent(previous_prompt, history[:index])
+        previous_intent = stored_intent or classify_intent(previous_prompt, history[:index])
         has_date = has_explicit_date_reference(previous_prompt)
 
         # A date-only follow-up may not have a topic keyword; retain its date while
@@ -471,8 +651,48 @@ def find_previous_dated_weather_context(history, location_local_date, forecast):
     return None
 
 
+def location_clarification_request(turn):
+    """Return a city only when the earlier Assistant reply explicitly asked for it to be selected."""
+    if not isinstance(turn, dict):
+        return None
+
+    response = turn.get("response")
+    if not isinstance(response, str):
+        return None
+    normalized_response = response.strip().casefold()
+    clarification_prefixes = (
+        "i currently have weather information for ",
+        "the selected location is ",
+        "i can't confirm weather for ",
+    )
+    if any(normalized_response.startswith(prefix) for prefix in clarification_prefixes):
+        return extract_explicit_weather_location(turn.get("prompt", ""))
+
+    repeated_selection = re.match(
+        r"^i still need you to select (.+?) as your active location\b",
+        response.strip(),
+        re.IGNORECASE,
+    )
+    return repeated_selection.group(1).strip() if repeated_selection else None
+
+
+def find_previous_location_clarification(history):
+    """Find only a still-adjacent unresolved city clarification, respecting context boundaries."""
+    if not isinstance(history, list):
+        return None
+
+    for turn in reversed(history):
+        if not isinstance(turn, dict):
+            return None
+        previous_prompt = turn.get("prompt", "")
+        if is_acknowledgment(previous_prompt):
+            continue
+        return location_clarification_request(turn)
+    return None
+
+
 def find_previous_weather_turn(history):
-    """Look past acknowledgments, but never use an unrelated turn as weather context."""
+    """Retain weather topics through acknowledgments and explanation-only turns."""
     if not isinstance(history, list):
         return None
 
@@ -482,14 +702,34 @@ def find_previous_weather_turn(history):
             return None
 
         previous_prompt = turn.get("prompt", "")
-        if is_acknowledgment(previous_prompt):
+        is_bridge_turn = (
+            is_acknowledgment(previous_prompt)
+            or is_contextual_explanation_follow_up(previous_prompt)
+        )
+        saved_context = _contextual_snapshot(turn)
+        saved_intent = saved_context.get("context_intent")
+
+        if is_bridge_turn:
+            if saved_intent in WEATHER_CONTEXT_INTENTS:
+                contextual_turn = dict(turn)
+                contextual_turn["_resolved_intent"] = saved_intent
+                contextual_turn["_assistant_context"] = saved_context
+                return contextual_turn
             continue
 
         # Only a recognized weather exchange may guide a brief follow-up. Stopping
         # at the first non-acknowledgment prevents unrelated messages from reviving old context.
-        previous_intent = classify_intent(previous_prompt, history[:index])
+        previous_intent = saved_intent or classify_intent(previous_prompt, history[:index])
         if previous_intent in WEATHER_CONTEXT_INTENTS:
-            return turn
+            # Keep the resolved intent with the turn so later date-only messages
+            # can continue a topic inherited earlier in the same conversation.
+            contextual_turn = dict(turn)
+            contextual_turn["_resolved_intent"] = previous_intent
+            contextual_turn["_assistant_context"] = saved_context
+            requested_city = location_clarification_request(turn)
+            if requested_city:
+                contextual_turn["_location_clarification_request"] = requested_city
+            return contextual_turn
         return None
 
     return None
@@ -500,8 +740,8 @@ def classify_intent(prompt, history=None):
     Classify user message into a discrete weather intent.
     Strict priority:
     1. Safety checks (medical & emergency disclaimers).
-    2. Explicit topic matches (user asking about clothing, rain, etc. explicitly).
-    3. Conversational follow-ups using recent relevant weather context.
+    2. Date-only and explanation follow-ups with a clear recent weather context.
+    3. Explicit topic matches, which override inherited topics.
     4. General weather intent matching.
     5. Exact standalone acknowledgments.
     6. Fallback to unsupported.
@@ -516,6 +756,21 @@ def classify_intent(prompt, history=None):
     for word in INTENT_KEYWORDS["emergency_disclaimer"]:
         if re.search(r"\b" + re.escape(word) + r"\b", cleaned):
             return "emergency_disclaimer"
+
+    # A short date-only message changes the date while retaining the last relevant topic.
+    # Topic words in longer questions continue through the explicit-intent rules below.
+    if is_date_only_follow_up(prompt):
+        previous_turn = find_previous_weather_turn(history)
+        inherited_intent = (
+            previous_turn.get("_resolved_intent")
+            if isinstance(previous_turn, dict) else None
+        )
+        if inherited_intent in DATE_INHERITABLE_INTENTS:
+            return inherited_intent
+
+    # Bare explanation follow-ups refer to the prior answer, not the live feels-like reading.
+    if is_contextual_explanation_follow_up(prompt):
+        return "explanation"
 
     # 2. Check for explicit topic matches first to honor topic switches
     explicit_intents = ["clothing", "rain", "outdoor", "forecast", "alerts", "explanation"]
@@ -739,15 +994,12 @@ def _store_recommendation_result(collector, category, result, context_key):
         return
     results = collector.setdefault("results", {})
     if isinstance(results, dict):
-        results[category] = {"result": result, "date_context": context}
-
-
-def _uses_saved_profile(result):
-    """Use existing rule reasons to confirm that saved preferences affected advice."""
-    reason = result.get("reason") if isinstance(result, dict) else None
-    if not isinstance(reason, str):
-        return False
-    return bool(re.search(r"\b(profile|saved|sensitivity|preference)\b", reason, re.IGNORECASE))
+        results[category] = {
+            "result": result,
+            "date_context": context,
+            # The rule sets this signal directly when a saved preference affects its branch.
+            "profile_influenced": result.get("profile_influenced") is True,
+        }
 
 
 def _build_recommendation_cards(intent, collector, location):
@@ -756,7 +1008,7 @@ def _build_recommendation_cards(intent, collector, location):
         "clothing": ("clothing", "rain"),
         "rain": ("rain",),
         "outdoor": ("outdoor",),
-        # General weather answers include a card only when an existing rule used a saved preference.
+        # General answers use the explicit rule signal rather than words in a reason string.
         "current_weather": ("clothing", "rain"),
         "forecast": ("clothing", "rain"),
     }
@@ -767,6 +1019,23 @@ def _build_recommendation_cards(intent, collector, location):
     }
     clothing_item_categories = {
         "outerwear", "layers", "lower_body", "footwear", "main_clothing",
+    }
+    rain_item_categories = {"outerwear", "accessory"}
+    visual_item_categories = {
+        "waterproof_outerwear": "outerwear",
+        "heavy_coat": "outerwear",
+        "warm_jacket": "outerwear",
+        "light_jacket": "outerwear",
+        "warm_sweater": "layers",
+        "thermal_layers": "layers",
+        "comfortable_trousers": "lower_body",
+        "lightweight_trousers": "lower_body",
+        "breathable_top": "main_clothing",
+        "lightweight_top": "main_clothing",
+        "t_shirt": "main_clothing",
+        "closed_shoes": "footwear",
+        "everyday_footwear": "footwear",
+        "umbrella": "accessory",
     }
     if intent not in intent_categories or not isinstance(collector, dict):
         return []
@@ -796,7 +1065,7 @@ def _build_recommendation_cards(intent, collector, location):
         description = _card_text(result.get("detail"), 500)
         if not title or not description or "unavailable" in title.lower():
             continue
-        if intent in {"current_weather", "forecast"} and not _uses_saved_profile(result):
+        if intent in {"current_weather", "forecast"} and entry.get("profile_influenced") is not True:
             continue
 
         card = {
@@ -812,20 +1081,372 @@ def _build_recommendation_cards(intent, collector, location):
             card["reason"] = reason
 
         items = result.get("items")
-        if category == "clothing" and isinstance(items, list):
+        item_categories = clothing_item_categories if category == "clothing" else rain_item_categories
+        if category in {"clothing", "rain"} and isinstance(items, list):
             valid_items = []
             for item in items:
                 if not isinstance(item, dict):
                     continue
                 item_category = _card_text(item.get("category"), 40)
                 label = _card_text(item.get("label"), 180)
-                if item_category in clothing_item_categories and label:
-                    valid_items.append({"category": item_category, "label": label})
+                if item_category in item_categories and label:
+                    safe_item = {"category": item_category, "label": label}
+                    visual_id = item.get("visual_id")
+                    if (
+                        isinstance(visual_id, str)
+                        and visual_item_categories.get(visual_id) == item_category
+                    ):
+                        safe_item["visual_id"] = visual_id
+                    valid_items.append(safe_item)
             if valid_items:
                 card["items"] = valid_items
         cards.append(card)
 
     return cards
+
+
+def _summary_number(value, minimum=None, maximum=None):
+    """Keep valid zero and negative measurements while omitting malformed values."""
+    if not is_valid_weather_number(value):
+        return False
+    return (minimum is None or value >= minimum) and (maximum is None or value <= maximum)
+
+
+def _summary_location(location):
+    if not isinstance(location, dict):
+        return None
+    city = _card_text(location.get("city"), 120)
+    display = _card_text(location.get("display"), 180)
+    if not city or not display:
+        return None
+    summary = {"city": city, "display": display}
+    country = _card_text(location.get("country"), 100)
+    if country:
+        summary["country"] = country
+    return summary
+
+
+def _display_location_name(location):
+    """Use the trusted resolved label in replies without changing the query identity."""
+    if isinstance(location, dict):
+        display = _card_text(location.get("display"), 180)
+        if display:
+            return display
+        city = _card_text(location.get("city"), 120)
+        if city:
+            return city
+    return "your location"
+
+
+def _forecast_summary_record(record):
+    """Copy only verified fields from one already-selected daily forecast row."""
+    if not isinstance(record, dict):
+        return None
+    record_date = parse_iso_calendar_date(record.get("date"))
+    if record_date is None:
+        return None
+
+    measurements = []
+    temperature = record.get("temp")
+    if _summary_number(temperature):
+        measurements.append({"type": "temperature", "value": temperature})
+    for field, summary_type in (("lowTemp", "temperature_low"), ("highTemp", "temperature_high")):
+        value = record.get(field)
+        if _summary_number(value):
+            measurements.append({"type": summary_type, "value": value})
+
+    condition = record.get("description") or record.get("condition")
+    if isinstance(condition, str) and condition.strip() and condition.casefold() not in {
+        "unknown", "unavailable", "none", "null",
+    } and len(condition) <= 100:
+        measurements.append({"type": "condition", "value": condition.strip()})
+
+    probability = record.get("pop")
+    if _summary_number(probability, 0, 100):
+        measurements.append({"type": "precipitation_probability", "value": probability})
+    rain_amount = record.get("rainAmount")
+    if _summary_number(rain_amount, 0):
+        measurements.append({"type": "rain_amount", "value": rain_amount})
+
+    result = {"date": record_date.isoformat(), "measurements": measurements}
+    coverage = record.get("coverage")
+    if coverage in {"complete", "partial"}:
+        result["coverage"] = coverage
+    return result if measurements else None
+
+
+def build_weather_summary(intent, weather, forecast, location, location_local_date,
+                          date_resolution, explicitly_current=False, prompt="",
+                          recommendation_results=None):
+    """Build display metadata from the same observation or forecast records used in the reply."""
+    location_context = _summary_location(location)
+    if location_context is None:
+        return None
+
+    # Recommendation-specific handlers record whether their rule used current
+    # observations or the exact matched forecast row. That source takes priority
+    # over a date phrase alone, especially for clothing advice for today.
+    collected = recommendation_results.get("results") if isinstance(recommendation_results, dict) else None
+    primary = collected.get(intent) if isinstance(collected, dict) else None
+    evaluated_context = primary.get("date_context") if isinstance(primary, dict) else None
+    if intent in {"clothing", "outdoor", "rain"}:
+        if isinstance(evaluated_context, dict) and evaluated_context.get("type") == "current_observation":
+            return _build_current_observation_summary(
+                intent, weather, location_context, location_local_date, prompt
+            )
+        if isinstance(evaluated_context, dict) and evaluated_context.get("type") == "forecast":
+            selected_date = parse_iso_calendar_date(evaluated_context.get("date"))
+            if selected_date is None or not isinstance(forecast, list):
+                return None
+            selected_record = next(
+                (record for record in forecast
+                 if isinstance(record, dict)
+                 and parse_iso_calendar_date(record.get("date")) == selected_date),
+                None,
+            )
+            summary_record = _forecast_summary_record(selected_record)
+            if summary_record is None or summary_record["date"] != selected_date.isoformat():
+                return None
+            return _filter_weather_summary({
+                "type": "forecast",
+                "location": location_context,
+                "records": [summary_record],
+            }, intent, prompt)
+        # If the handler returned an unavailable answer, do not attach unrelated data.
+        return None
+
+    if (
+        isinstance(date_resolution, dict)
+        and date_resolution.get("requested")
+        and date_resolution.get("available")
+        and not explicitly_current
+    ):
+        record = date_resolution.get("record")
+        summary_record = _forecast_summary_record(record)
+        requested_date = parse_iso_calendar_date(date_resolution.get("date"))
+        if summary_record is None or requested_date is None or summary_record["date"] != requested_date.isoformat():
+            return None
+        summary = {
+            "type": "forecast",
+            "location": location_context,
+            "records": [summary_record],
+        }
+        return _filter_weather_summary(summary, intent, prompt)
+
+    if intent == "forecast" and not (date_resolution or {}).get("requested"):
+        records = []
+        if isinstance(forecast, list):
+            for record in forecast[:4]:
+                summary_record = _forecast_summary_record(record)
+                if summary_record is not None:
+                    records.append(summary_record)
+        summary = {"type": "forecast", "location": location_context, "records": records}
+        return _filter_weather_summary(summary, intent, prompt) if records else None
+
+    if intent not in {"current_weather"}:
+        return None
+    if not isinstance(weather, dict) or weather.get("available") is not True:
+        return None
+
+    measurements = []
+    for field, summary_type in (("temperature", "temperature"), ("feelsLike", "feels_like")):
+        value = weather.get(field)
+        if _summary_number(value):
+            measurements.append({"type": summary_type, "value": value})
+
+    # Recommendation rules use the provider's condition code first, so the saved
+    # evidence must follow that same order instead of describing another label.
+    condition = (
+        weather.get("condition") or weather.get("description")
+        if intent in {"clothing", "outdoor"}
+        else weather.get("description") or weather.get("condition")
+    )
+    if isinstance(condition, str) and condition.strip() and condition.casefold() not in {
+        "unknown", "unavailable", "none", "null",
+    } and len(condition) <= 100:
+        measurements.append({"type": "condition", "value": condition.strip()})
+
+    wind_speed = weather.get("windSpeed")
+    if _summary_number(wind_speed, 0):
+        measurements.append({"type": "wind_speed", "value": wind_speed})
+    humidity = weather.get("humidity")
+    if _summary_number(humidity, 0, 100):
+        measurements.append({"type": "humidity", "value": humidity})
+
+    if not measurements:
+        return None
+    summary = {"type": "current_observation", "location": location_context, "measurements": measurements}
+    local_date = parse_iso_calendar_date(location_local_date)
+    if local_date is not None:
+        summary["date"] = local_date.isoformat()
+    return _filter_weather_summary(summary, intent, prompt)
+
+
+def _build_current_observation_summary(intent, weather, location_context, location_local_date, prompt):
+    """Summarize the observation source actually evaluated by a current-weather rule."""
+    if not isinstance(weather, dict) or weather.get("available") is not True:
+        return None
+    measurements = []
+    for field, summary_type in (("temperature", "temperature"), ("feelsLike", "feels_like")):
+        value = weather.get(field)
+        if _summary_number(value):
+            measurements.append({"type": summary_type, "value": value})
+    condition = (
+        weather.get("condition") or weather.get("description")
+        if intent in {"clothing", "outdoor"}
+        else weather.get("description") or weather.get("condition")
+    )
+    if isinstance(condition, str) and condition.strip() and condition.casefold() not in {
+        "unknown", "unavailable", "none", "null",
+    } and len(condition) <= 100:
+        measurements.append({"type": "condition", "value": condition.strip()})
+    wind = weather.get("windSpeed")
+    if _summary_number(wind, 0):
+        measurements.append({"type": "wind_speed", "value": wind})
+    humidity = weather.get("humidity")
+    if _summary_number(humidity, 0, 100):
+        measurements.append({"type": "humidity", "value": humidity})
+    if not measurements:
+        return None
+    summary = {"type": "current_observation", "location": location_context, "measurements": measurements}
+    local_date = parse_iso_calendar_date(location_local_date)
+    if local_date is not None:
+        summary["date"] = local_date.isoformat()
+    return _filter_weather_summary(summary, intent, prompt)
+
+
+def _filter_weather_summary(summary, intent, prompt):
+    """Keep the summary focused on the same measurement the user asked about."""
+    normalized = re.sub(r"[^\w\s]", " ", prompt.lower(), flags=re.UNICODE)
+    normalized = re.sub(r"\s+", " ", normalized).strip()
+    if intent == "clothing":
+        # Forecast clothing also needs the available range to explain colder intervals.
+        allowed = {"temperature", "temperature_high", "temperature_low", "condition"}
+    elif intent == "outdoor":
+        allowed = {"temperature", "temperature_high", "temperature_low", "condition", "wind_speed", "humidity"}
+    elif intent == "rain":
+        allowed = {"condition", "precipitation_probability", "rain_amount"}
+    elif re.search(r"\b(temperature|temp)\b", normalized):
+        allowed = {"temperature", "feels_like", "temperature_high", "temperature_low"}
+    elif re.search(r"\b(humidity|humid)\b", normalized):
+        allowed = {"humidity"}
+    elif re.search(r"\b(wind|windy|breeze|breezy)\b", normalized):
+        allowed = {"wind_speed"}
+    else:
+        allowed = {
+            "temperature", "feels_like", "temperature_high", "temperature_low",
+            "condition", "wind_speed", "humidity", "precipitation_probability", "rain_amount",
+        }
+
+    if summary.get("type") == "current_observation":
+        measurements = [
+            item for item in summary.get("measurements", [])
+            if isinstance(item, dict) and item.get("type") in allowed
+        ]
+        return {**summary, "measurements": measurements} if measurements else None
+
+    records = []
+    for record in summary.get("records", []):
+        if not isinstance(record, dict):
+            continue
+        measurements = [
+            item for item in record.get("measurements", [])
+            if isinstance(item, dict) and item.get("type") in allowed
+        ]
+        if measurements:
+            records.append({**record, "measurements": measurements})
+    return {**summary, "records": records} if records else None
+
+
+def _build_recommendation_reasons(collector):
+    reasons = {}
+    results = collector.get("results") if isinstance(collector, dict) else None
+    if not isinstance(results, dict):
+        return reasons
+    for category, entry in results.items():
+        result = entry.get("result") if isinstance(entry, dict) else None
+        if not isinstance(result, dict):
+            continue
+        reason = _card_text(result.get("reason"), 500)
+        profile_reason = _card_text(result.get("profileReason"), 500)
+        if reason or profile_reason:
+            reasons[category] = {
+                **({"reason": reason} if reason else {}),
+                **({"profile_reason": profile_reason} if profile_reason else {}),
+            }
+    return reasons
+
+
+def _build_assistant_context(intent, location, date_resolution, location_local_date,
+                             weather_summary, recommendation_cards, collector,
+                             date_expression=None):
+    if intent not in CONTEXT_PRESERVING_INTENTS:
+        return None
+    location_context = _summary_location(location)
+    if location_context is None:
+        return None
+
+    date_context = None
+    if weather_summary and weather_summary.get("type") == "current_observation":
+        summary_date = weather_summary.get("date")
+        date_context = {"type": "current_observation"}
+        if parse_iso_calendar_date(summary_date) is not None:
+            date_context["date"] = summary_date
+            date_context["label"] = "today"
+    elif weather_summary and weather_summary.get("type") == "forecast":
+        records = weather_summary.get("records", [])
+        if len(records) == 1:
+            forecast_date = records[0]["date"]
+            date_context = {"type": "forecast", "date": forecast_date}
+            label = format_resolved_forecast_day(
+                forecast_date, location_local_date, date_expression
+            )
+            if isinstance(label, str) and label.strip():
+                date_context["label"] = label
+    elif isinstance(date_resolution, dict) and date_resolution.get("requested"):
+        requested_date = parse_iso_calendar_date(date_resolution.get("date"))
+        if requested_date is not None:
+            date_context = {"type": "forecast", "date": requested_date.isoformat()}
+
+    context = {
+        "context_intent": intent,
+        "location": location_context,
+        "recommendation_cards": recommendation_cards,
+        "recommendation_reasons": _build_recommendation_reasons(collector),
+    }
+    if date_context is not None:
+        context["date_context"] = date_context
+    if weather_summary is not None:
+        context["weather_summary"] = weather_summary
+    return context
+
+
+def _inherited_assistant_context(history):
+    previous_turn = find_previous_weather_turn(history)
+    if not isinstance(previous_turn, dict):
+        return None
+    context = previous_turn.get("_assistant_context")
+    if isinstance(context, dict) and context.get("context_intent") in CONTEXT_PRESERVING_INTENTS:
+        return context
+    return None
+
+
+def _unavailable_assistant_context(intent, location, date_resolution):
+    """Keep the topic and requested absolute date without carrying unrelated measurements."""
+    location_context = _summary_location(location)
+    if intent not in CONTEXT_PRESERVING_INTENTS or location_context is None:
+        return None
+    context = {
+        "context_intent": intent,
+        "location": location_context,
+        "recommendation_cards": [],
+        "recommendation_reasons": {},
+    }
+    if isinstance(date_resolution, dict) and date_resolution.get("requested"):
+        requested_date = parse_iso_calendar_date(date_resolution.get("date"))
+        if requested_date is not None:
+            context["date_context"] = {"type": "forecast", "date": requested_date.isoformat()}
+    return context
 
 
 def format_forecast_period(day_label):
@@ -911,7 +1532,13 @@ def clothing_advice_detail(advice, clothing_style=None, sensitivities=None, tone
     return detail if isinstance(detail, str) and detail.strip() else None
 
 
-def forecast_rain_advice(record, clothing_style, weather_focus, sensitivities):
+def forecast_rain_advice(
+    record,
+    clothing_style,
+    weather_focus,
+    sensitivities,
+    include_profile_metadata=False,
+):
     """Reuse the shared rain rules only when this exact forecast row supports rain guidance."""
     raw_condition = record.get("description") or record.get("condition")
     condition = raw_condition if isinstance(raw_condition, str) else ""
@@ -930,6 +1557,7 @@ def forecast_rain_advice(record, clothing_style, weather_focus, sensitivities):
         precipitation_probability=probability,
         is_forecast=True,
         rain_amount=rain_amount,
+        include_profile_metadata=include_profile_metadata,
     )
     rain_is_indicated = (
         is_forecast_precipitation_condition(condition)
@@ -937,6 +1565,10 @@ def forecast_rain_advice(record, clothing_style, weather_focus, sensitivities):
         or (rain_amount is not None and rain_amount > 0)
     )
     if rain_is_indicated or advice.get("title") == "Rain forecast information conflicts":
+        if record.get("coverage") == "partial":
+            advice["detail"] = (
+                f"{advice['detail']} This reflects the available three-hour forecast intervals and may not cover the full local day."
+            )
         return advice
     return None
 
@@ -952,36 +1584,55 @@ def compose_dated_forecast_fact(record, day_label, city, is_follow_up):
     high = record.get("highTemp") if is_valid_weather_number(record.get("highTemp")) else None
     low = record.get("lowTemp") if is_valid_weather_number(record.get("lowTemp")) else None
     temperature = record.get("temp") if is_valid_weather_number(record.get("temp")) else None
+    partial_coverage = record.get("coverage") == "partial"
     location_phrase = "" if is_follow_up else f" in {city}"
 
-    temperature_details = None
-    if high is not None and low is not None:
-        temperature_details = (
-            f"a high of {format_weather_number(high)}°C "
-            f"and a low of {format_weather_number(low)}°C"
+    temperature_details = []
+    if partial_coverage:
+        if high is not None and low is not None:
+            temperature_details.append(
+                f"temperatures ranging from {format_weather_number(low)}°C to {format_weather_number(high)}°C"
+            )
+        elif high is not None:
+            temperature_details.append(f"temperatures reaching {format_weather_number(high)}°C")
+        elif low is not None:
+            temperature_details.append(f"temperatures falling to {format_weather_number(low)}°C")
+    elif high is not None and low is not None:
+        temperature_details.append(
+            f"a high of {format_weather_number(high)}°C and a low of {format_weather_number(low)}°C"
         )
     elif high is not None:
-        temperature_details = f"a high of {format_weather_number(high)}°C"
+        temperature_details.append(f"a high of {format_weather_number(high)}°C")
     elif low is not None:
-        temperature_details = f"a low of {format_weather_number(low)}°C"
-    elif temperature is not None:
-        temperature_details = f"around {format_weather_number(temperature)}°C"
+        temperature_details.append(f"a low of {format_weather_number(low)}°C")
+    if temperature is not None:
+        temperature_details.append(
+            f"a representative forecast interval near {format_weather_number(temperature)}°C"
+        )
+
+    source_label = "the available forecast intervals" if partial_coverage else "the forecast"
+    source_verb = "show" if partial_coverage else "shows"
     sentence = f"For {day_label}{location_phrase}, "
+    if len(temperature_details) > 2:
+        joined_temperature_details = f"{', '.join(temperature_details[:-1])}, and {temperature_details[-1]}"
+    else:
+        joined_temperature_details = " and ".join(temperature_details)
     if condition:
-        sentence += f"the forecast suggests {condition}"
+        sentence += f"{source_label} {source_verb} {condition}"
         if temperature_details:
-            sentence += f", with {temperature_details}"
+            sentence += f", with {joined_temperature_details}"
         sentence += "."
     elif temperature_details:
-        sentence += f"the forecast has {temperature_details}."
+        sentence += f"{source_label} {source_verb} {joined_temperature_details}."
     else:
-        sentence += "the forecast details are unavailable."
+        sentence += f"{source_label.capitalize()} are unavailable."
 
     probability = record.get("pop")
     rain_amount = record.get("rainAmount")
     valid_rain_amount = is_valid_rain_amount(rain_amount)
     wet_condition = is_forecast_precipitation_condition(condition)
     rain_signal = wet_condition or (valid_rain_amount and rain_amount > 0)
+    interval_scope = "the available three-hour forecast intervals"
     if is_valid_precipitation_probability(probability):
         probability_is_about_rain = (
             is_forecast_rain_condition(condition)
@@ -989,28 +1640,34 @@ def compose_dated_forecast_fact(record, day_label, city, is_follow_up):
         )
         probability_kind = "rain" if probability_is_about_rain else "precipitation"
         if probability > 0:
-            sentence += f" There's a {format_weather_number(probability)}% chance of {probability_kind} in the forecast"
-            if valid_rain_amount and rain_amount > 0:
-                sentence += f", with around {format_weather_number(rain_amount)} mm expected"
-            sentence += "."
-        else:
-            if rain_signal:
-                sentence += f" The forecast reports a 0% chance of {probability_kind}"
-                if valid_rain_amount and rain_amount > 0:
-                    sentence += f", with around {format_weather_number(rain_amount)} mm expected"
-                sentence += "."
-            else:
-                sentence += f" {probability_kind.capitalize()} looks unlikely (0% chance in the forecast), though forecasts can change."
-    elif rain_signal:
-        if valid_rain_amount and rain_amount > 0:
             sentence += (
-                f" Around {format_weather_number(rain_amount)} mm of rain is forecast, "
-                "but no precipitation probability is available."
+                f" The highest reported chance of {probability_kind} across {interval_scope} "
+                f"is {format_weather_number(probability)}%."
             )
         else:
-            sentence += " The forecast doesn't include a precipitation probability."
-    elif valid_rain_amount and rain_amount > 0:
-        sentence += f" Around {format_weather_number(rain_amount)} mm of rain is forecast."
+            if rain_signal:
+                sentence += (
+                    f" The highest reported chance of {probability_kind} across {interval_scope} "
+                    "is 0%, although the selected condition or rainfall measurement indicates precipitation."
+                )
+            else:
+                sentence += (
+                    f" No {probability_kind} is indicated in the available forecast intervals, "
+                    "where the highest reported three-hour probability is 0%, though forecasts can change."
+                )
+    elif rain_signal:
+        sentence += " The forecast doesn't include a precipitation probability."
+
+    if valid_rain_amount and rain_amount > 0:
+        amount_scope = (
+            "the available three-hour forecast intervals"
+            if partial_coverage
+            else "the three-hour forecast intervals"
+        )
+        sentence += (
+            f" The reported rainfall total across {amount_scope} is "
+            f"{format_weather_number(rain_amount)} mm."
+        )
 
     return sentence
 
@@ -1027,7 +1684,7 @@ def handle_current_weather(
     recommendation_results=None,
 ):
     """Handle queries regarding current temperatures and atmospheric conditions."""
-    city = location.get("city") or "your location"
+    city = _display_location_name(location)
     temperature = weather.get("temperature")
     normalized_prompt = re.sub(r"[^\w\s]", " ", prompt.lower(), flags=re.UNICODE)
     asks_temperature = bool(re.search(r"\b(temperature|temp)\b", normalized_prompt))
@@ -1103,7 +1760,11 @@ def handle_current_weather(
     # The shared recommendation rules keep conversational advice consistent with saved profile preferences.
     if include_advice:
         clothing_advice = get_clothing_advice(
-            temp, raw_condition if isinstance(raw_condition, str) else "", clothing_style, sensitivities
+            temp,
+            raw_condition if isinstance(raw_condition, str) else "",
+            clothing_style,
+            sensitivities,
+            include_profile_metadata=True,
         )
         _store_recommendation_result(
             recommendation_results,
@@ -1118,7 +1779,11 @@ def handle_current_weather(
             detail_parts.append(detail)
         if condition and is_rainy_condition(raw_condition):
             rain_advice = get_rain_advice(
-                raw_condition, clothing_style, weather_focus, sensitivities
+                raw_condition,
+                clothing_style,
+                weather_focus,
+                sensitivities,
+                include_profile_metadata=True,
             )
             _store_recommendation_result(
                 recommendation_results,
@@ -1155,7 +1820,7 @@ def handle_forecast(
     recommendation_results=None,
 ):
     """Summarize only available forecast fields, with concise wording for a dated follow-up."""
-    city = location.get("city") or "your location"
+    city = _display_location_name(location)
     if date_resolution is not None and date_resolution.get("requested"):
         if not date_resolution.get("available"):
             requested_date = date_resolution.get("date")
@@ -1183,7 +1848,11 @@ def handle_forecast(
                 selected_day, selected_day_label, city, is_follow_up
             )
             rain_advice = forecast_rain_advice(
-                selected_day, clothing_style, weather_focus, sensitivities
+                selected_day,
+                clothing_style,
+                weather_focus,
+                sensitivities,
+                include_profile_metadata=True,
             )
             _store_recommendation_result(
                 recommendation_results,
@@ -1196,7 +1865,11 @@ def handle_forecast(
             if is_valid_weather_number(temperature):
                 raw_condition = selected_day.get("description") or selected_day.get("condition") or ""
                 clothing_advice = get_clothing_advice(
-                    temperature, raw_condition, clothing_style, sensitivities
+                    temperature,
+                    raw_condition,
+                    clothing_style,
+                    sensitivities,
+                    include_profile_metadata=True,
                 )
                 advice_details.append(
                     clothing_advice_detail(
@@ -1258,30 +1931,49 @@ def handle_forecast(
         )
 
         temperature_text = None
-        if high is not None and low is not None:
+        partial_coverage = item.get("coverage") == "partial"
+        if partial_coverage and high is not None and low is not None:
             temperature_text = (
-                f"a high of {format_weather_number(high)}°C and "
+                f"available forecast temperatures range from {format_weather_number(low)}°C "
+                f"to {format_weather_number(high)}°C"
+            )
+        elif partial_coverage and high is not None:
+            temperature_text = f"available forecast intervals reach {format_weather_number(high)}°C"
+        elif partial_coverage and low is not None:
+            temperature_text = f"available forecast intervals fall to {format_weather_number(low)}°C"
+        elif high is not None and low is not None:
+            temperature_text = (
+                f"a forecast high of {format_weather_number(high)}°C and "
                 f"a low of {format_weather_number(low)}°C"
             )
         elif high is not None:
-            temperature_text = f"a high of {format_weather_number(high)}°C"
+            temperature_text = f"a forecast high of {format_weather_number(high)}°C"
         elif low is not None:
-            temperature_text = f"a low of {format_weather_number(low)}°C"
+            temperature_text = f"a forecast low of {format_weather_number(low)}°C"
         elif temperature is not None:
-            temperature_text = f"around {format_weather_number(temperature)}°C"
+            temperature_text = f"a representative forecast interval is around {format_weather_number(temperature)}°C"
+
+        if partial_coverage and temperature is not None:
+            representative_text = (
+                f"a representative forecast interval is around {format_weather_number(temperature)}°C"
+            )
+            temperature_text = "; ".join(filter(None, (temperature_text, representative_text)))
 
         pop = item.get("pop")
         valid_pop = is_valid_weather_number(pop) and 0 <= pop <= 100
+        rain_amount = item.get("rainAmount")
+        valid_rain_amount = is_valid_weather_number(rain_amount) and rain_amount >= 0
+        probability_is_rain_specific = (
+            is_forecast_rain_condition(condition or "")
+            or (valid_rain_amount and rain_amount > 0)
+        )
         rain_probability = (
             f"rain chance is {format_weather_number(pop)}%"
-            if valid_pop and pop > 0 and (condition is None or is_rainy_condition(condition))
+            if valid_pop and pop > 0 and probability_is_rain_specific
             else f"precipitation chance is {format_weather_number(pop)}%"
             if valid_pop and pop > 0
             else None
         )
-
-        rain_amount = item.get("rainAmount")
-        valid_rain_amount = is_valid_weather_number(rain_amount) and rain_amount >= 0
 
         is_dated_request = date_resolution is not None and date_resolution.get("requested")
         location_phrase = "" if is_follow_up or not is_dated_request else f" in {city}"
@@ -1291,7 +1983,7 @@ def handle_forecast(
             if temperature_text is None:
                 lines.append(f"I don't have temperature details for {day_label}.")
             elif is_dated_request:
-                lines.append(f"For {day_label}{location_phrase}, the forecast has {temperature_text}.")
+                lines.append(f"For {day_label}{location_phrase}, {temperature_text}.")
             else:
                 lines.append(f"{day_label.capitalize()}: {temperature_text}.")
             continue
@@ -1333,7 +2025,7 @@ def handle_clothing(
     recommendation_results=None,
 ):
     """Use current observations for today and the exact matched record for a future date."""
-    city = location.get("city") or "your location"
+    city = _display_location_name(location)
     record = None
     current_day_forecast = None
     day_label = None
@@ -1345,7 +2037,8 @@ def handle_clothing(
             if local_date is None and date_expression != "today":
                 return "I need the location's local date to safely choose current or forecast clothing advice."
             if local_date is not None and target_date < local_date:
-                return f"I don't have current clothing guidance for the past date {date_resolution['date']} in {city}."
+                readable_date = format_readable_weather_date(target_date.isoformat())
+                return f"I don't have current clothing guidance for {readable_date} in {city}."
             if local_date is not None and target_date > local_date:
                 day_label = format_resolved_forecast_day(
                     date_resolution["date"], location_local_date, date_expression
@@ -1372,7 +2065,13 @@ def handle_clothing(
         if not is_valid_weather_number(temperature):
             return f"I don't have a reliable forecast temperature for {day_label} in {city}, so I can't suggest an outfit."
         fact = compose_dated_forecast_fact(record, day_label, city, is_follow_up)
-        advice = get_clothing_advice(temperature, condition, clothing_style, sensitivities)
+        advice = get_clothing_advice(
+            temperature,
+            condition,
+            clothing_style,
+            sensitivities,
+            include_profile_metadata=True,
+        )
         _store_recommendation_result(
             recommendation_results,
             "clothing",
@@ -1382,8 +2081,27 @@ def handle_clothing(
         details = [
             clothing_advice_detail(advice, clothing_style, sensitivities, tone_prefs)
         ]
+        low_temperature = record.get("lowTemp")
+        colder_note = forecast_colder_period_clothing_note(
+            temperature,
+            low_temperature,
+            condition,
+            clothing_style,
+            sensitivities,
+            advice,
+            record.get("coverage"),
+        )
+        if colder_note:
+            # The main outfit stays based on the representative interval; this note reuses the same rules for colder readings.
+            advice["detail"] = f"{advice.get('detail', '').strip()} {colder_note['detail']}".strip()
+            advice.setdefault("items", []).extend(colder_note["items"])
+            details.append(colder_note["detail"])
         rain_advice = forecast_rain_advice(
-            record, clothing_style, weather_focus, sensitivities
+            record,
+            clothing_style,
+            weather_focus,
+            sensitivities,
+            include_profile_metadata=True,
         )
         _store_recommendation_result(
             recommendation_results,
@@ -1422,7 +2140,13 @@ def handle_clothing(
     else:
         fact += f" in {city}."
 
-    advice = get_clothing_advice(temperature, condition, clothing_style, sensitivities)
+    advice = get_clothing_advice(
+        temperature,
+        condition,
+        clothing_style,
+        sensitivities,
+        include_profile_metadata=True,
+    )
     _store_recommendation_result(
         recommendation_results,
         "clothing",
@@ -1432,11 +2156,19 @@ def handle_clothing(
     details = [clothing_advice_detail(advice, clothing_style, sensitivities, tone_prefs)]
     if condition.strip() and is_rainy_condition(condition):
         rain_advice = get_rain_advice(
-            condition, clothing_style, weather_focus, sensitivities
+            condition,
+            clothing_style,
+            weather_focus,
+            sensitivities,
+            include_profile_metadata=True,
         )
     elif current_day_forecast is not None:
         rain_advice = forecast_rain_advice(
-            current_day_forecast, clothing_style, weather_focus, sensitivities
+            current_day_forecast,
+            clothing_style,
+            weather_focus,
+            sensitivities,
+            include_profile_metadata=True,
         )
     else:
         rain_advice = None
@@ -1464,6 +2196,75 @@ def handle_clothing(
     return format_assistant_reply("", fact, details_text, tone_prefs)
 
 
+def forecast_colder_period_clothing_note(
+    representative_temperature,
+    forecast_low,
+    condition,
+    clothing_style,
+    sensitivities,
+    representative_advice,
+    coverage=None,
+):
+    """Use the existing clothing rules to note extra layers for colder forecast intervals."""
+    if (
+        not is_valid_weather_number(representative_temperature)
+        or not is_valid_weather_number(forecast_low)
+        or forecast_low >= representative_temperature
+    ):
+        return None
+
+    colder_advice = get_clothing_advice(
+        forecast_low,
+        condition,
+        clothing_style,
+        sensitivities,
+        include_profile_metadata=True,
+    )
+    supported_cold_titles = {
+        "Extra warmth recommended",
+        "Warm clothing recommended",
+        "Heavy coat and layers",
+        "Warm jacket",
+    }
+    if (
+        colder_advice.get("title") not in supported_cold_titles
+        or colder_advice.get("title") == representative_advice.get("title")
+    ):
+        return None
+
+    base_visual_ids = {
+        item.get("visual_id") for item in representative_advice.get("items", [])
+        if isinstance(item, dict)
+    }
+    additional_layers = [
+        item for item in colder_advice.get("items", [])
+        if isinstance(item, dict)
+        and item.get("category") in {"outerwear", "layers"}
+        and item.get("visual_id") not in base_visual_ids
+        and isinstance(item.get("label"), str)
+        and item.get("label").strip()
+    ]
+    layer_text = _join_clothing_item_labels(additional_layers)
+    if not layer_text:
+        return None
+
+    colder_period = (
+        "colder available forecast intervals"
+        if coverage == "partial"
+        else "colder forecast periods"
+    )
+    if has_preference(sensitivities, "Sensitive to Cold"):
+        detail = f"Since your profile notes cold sensitivity, consider {layer_text} for the {colder_period}."
+    elif has_preference(clothing_style, "Warm Clothing"):
+        detail = f"Since you prefer warm clothing, consider {layer_text} for the {colder_period}."
+    else:
+        detail = f"For the {colder_period}, consider {layer_text}."
+    return {
+        "detail": detail,
+        "items": additional_layers,
+    }
+
+
 def handle_rain(
     weather,
     forecast,
@@ -1480,7 +2281,7 @@ def handle_rain(
     recommendation_results=None,
 ):
     """Answer current rain questions or use values from the exact selected forecast date."""
-    city = location.get("city") or "your location"
+    city = _display_location_name(location)
     cleaned = prompt.lower()
 
     if date_resolution is not None and date_resolution.get("requested"):
@@ -1513,18 +2314,56 @@ def handle_rain(
             precipitation_probability=probability,
             is_forecast=True,
             rain_amount=rain_amount,
+            include_profile_metadata=True,
         )
+        if (
+            date_resolution.get("date") == location_local_date
+            and weather.get("available")
+        ):
+            current_condition = weather.get("description") or weather.get("condition")
+            forecast_state = classify_forecast_precipitation(
+                condition,
+                probability,
+                rain_amount,
+            )
+            advice = combine_current_rain_with_forecast(
+                advice,
+                current_condition,
+                clothing_style,
+                weather_focus,
+                sensitivities,
+                forecast_state,
+                probability,
+            )
+        if (
+            target_day.get("coverage") == "partial"
+            and "unavailable" not in str(advice.get("title", "")).casefold()
+        ):
+            advice["detail"] = (
+                f"{advice.get('detail', '').strip()} This reflects the available three-hour "
+                "forecast intervals and may not cover the full local day."
+            ).strip()
         _store_recommendation_result(
             recommendation_results,
             "rain",
             advice,
             "forecast",
         )
-        if advice.get("title") == "Rain information unavailable":
+        if str(advice.get("title", "")).startswith("Rain observed now;"):
             location_phrase = "" if is_follow_up else f" in {city}"
-            return (
-                f"I don't have a reliable rain probability or other rain signal for "
-                f"{day_label}{location_phrase}."
+            return format_assistant_reply(
+                "",
+                f"For {day_label}{location_phrase}, {advice.get('detail', '')}",
+                "",
+                tone_prefs,
+            )
+        if "unavailable" in str(advice.get("title", "")).casefold():
+            location_phrase = "" if is_follow_up else f" in {city}"
+            limitation = advice.get("detail")
+            if not isinstance(limitation, str) or not limitation.strip():
+                limitation = "Rain-specific forecast information is unavailable."
+            return format_assistant_reply(
+                "", f"For {day_label}{location_phrase}, {limitation}", "", tone_prefs
             )
 
         if advice.get("title") in {"No rain indicated", "Low rain likelihood"}:
@@ -1549,30 +2388,40 @@ def handle_rain(
             if condition.strip()
             else None
         )
+        source = (
+            f"The available forecast intervals for {day_label}{location_phrase}"
+            if target_day.get("coverage") == "partial"
+            else f"The forecast for {day_label}{location_phrase}"
+        )
         if condition_text and is_forecast_precipitation_condition(condition_text):
-            fact = f"The forecast for {day_label}{location_phrase} shows {condition_text}"
+            fact = f"{source} shows {condition_text}"
             if probability is not None:
                 probability_kind = (
                     "rain"
                     if any(word in condition_text for word in ("rain", "drizzle", "shower", "thunderstorm"))
                     else "precipitation"
                 )
-                fact += f", with a {format_weather_number(probability)}% chance of {probability_kind}"
+                fact += (
+                    f"; the highest reported chance of {probability_kind} across the available "
+                    f"three-hour forecast intervals is {format_weather_number(probability)}%"
+                )
             else:
                 fact += ", but it doesn't include a rain probability"
             fact += "."
         elif rain_amount is not None and rain_amount > 0:
             fact = (
-                f"The forecast for {day_label}{location_phrase} includes "
-                f"{format_weather_number(rain_amount)} mm of rain"
+                f"{source} report {format_weather_number(rain_amount)} mm of rainfall in total"
             )
             if probability is not None:
-                fact += f", with a {format_weather_number(probability)}% chance of rain"
+                fact += (
+                    f"; the highest reported rain chance across the available three-hour "
+                    f"forecast intervals is {format_weather_number(probability)}%"
+                )
             fact += "."
         else:
             fact = (
-                f"The forecast for {day_label}{location_phrase} gives a "
-                f"{format_weather_number(probability)}% chance of precipitation."
+                f"The highest reported precipitation chance across the available three-hour "
+                f"forecast intervals for {day_label}{location_phrase} is {format_weather_number(probability)}%."
             )
 
         # The shared rule supplies preference-aware precautions while the sentence above stays tied to forecast facts.
@@ -1588,7 +2437,13 @@ def handle_rain(
     if not weather.get("available") or not isinstance(raw_condition, str) or not raw_condition.strip():
         return f"I don't have a reliable current weather condition for {city}, so I can't assess rain right now."
 
-    rain_advice = get_rain_advice(raw_condition, clothing_style, weather_focus, sensitivities)
+    rain_advice = get_rain_advice(
+        raw_condition,
+        clothing_style,
+        weather_focus,
+        sensitivities,
+        include_profile_metadata=True,
+    )
     if raw_condition.strip().casefold() not in {"unknown", "unavailable", "none", "null"}:
         _store_recommendation_result(
             recommendation_results,
@@ -1599,6 +2454,8 @@ def handle_rain(
     advice_title = rain_advice["title"]
     if advice_title == "Umbrella not needed now":
         core = "Rain doesn't look like a strong concern right now, so you may not need an umbrella."
+    elif "unavailable" in str(advice_title).casefold():
+        core = rain_advice.get("detail") or "I don't have enough rain-specific information to recommend an umbrella."
     elif advice_title == "Use waterproof protection":
         core = "Rain is possible, and your waterproof clothing preference makes a waterproof layer a good choice."
     elif advice_title == "Plan for wet weather":
@@ -1618,9 +2475,11 @@ def handle_outdoor(
     tone_prefs,
     location,
     recommendation_results=None,
+    clothing_style=None,
+    sensitivities=None,
 ):
     """Handle outdoor exercise and movement suitability."""
-    city = location.get("city") or "your location"
+    city = _display_location_name(location)
     temp = weather.get("temperature")
     raw_condition = weather.get("condition") or weather.get("description")
     wind = weather.get("windSpeed")
@@ -1648,6 +2507,20 @@ def handle_outdoor(
     if outdoor.get("profileReason"):
         details += f" {outdoor['profileReason']}"
 
+    # Keep the existing outdoor assessment, while reusing clothing rules for a practical cold-weather precaution.
+    cold_clothing = get_clothing_advice(
+        temp, raw_condition, clothing_style, sensitivities
+    )
+    if cold_clothing.get("title") in {
+        "Extra warmth recommended", "Warm clothing recommended",
+        "Heavy coat and layers", "Warm jacket",
+    }:
+        clothing_detail = clothing_advice_detail(
+            cold_clothing, clothing_style, sensitivities, tone_prefs
+        )
+        if isinstance(clothing_detail, str) and clothing_detail.strip():
+            details += f" Cold-weather clothing guidance: {clothing_detail}"
+
     return format_assistant_reply(greeting, core, details, tone_prefs)
 
 
@@ -1656,7 +2529,7 @@ def handle_alerts(weather, sensitivities, tone_prefs, location):
     Check current atmospheric observations against safety thresholds.
     Distinguishes Clima's automated local checks from official meteorological warnings.
     """
-    city = location.get("city") or "your location"
+    city = _display_location_name(location)
 
     if not weather.get("available"):
         return f"Weather alert checks require current atmospheric data, which is currently unavailable for {city}."
@@ -1705,7 +2578,7 @@ def handle_alerts(weather, sensitivities, tone_prefs, location):
 
 def handle_explanation(weather, tone_prefs, location):
     """Explain atmospheric dynamics (feels-like temperature, humidity influence, wind chill)."""
-    city = location.get("city") or "your location"
+    city = _display_location_name(location)
 
     if not weather.get("available") or not is_valid_weather_number(weather.get("temperature")):
         return f"Atmospheric explanation requires live weather observations, which are currently unavailable for {city}."
@@ -1749,6 +2622,299 @@ def handle_explanation(weather, tone_prefs, location):
         )
 
     return format_assistant_reply("", reason, "", tone_prefs)
+
+
+def _format_original_weather_evidence(weather_summary, intent, date_context=None):
+    """Describe only the bounded measurements saved with the original answer."""
+    if not isinstance(weather_summary, dict):
+        return None
+
+    def value_for(record, measurement_type):
+        measurements = record.get("measurements")
+        if not isinstance(measurements, list):
+            return None
+        for measurement in measurements:
+            if (
+                isinstance(measurement, dict)
+                and measurement.get("type") == measurement_type
+                and is_valid_weather_number(measurement.get("value"))
+            ):
+                return measurement["value"]
+        return None
+
+    summary_type = weather_summary.get("type")
+    if summary_type == "current_observation":
+        record = {"measurements": weather_summary.get("measurements", [])}
+        condition = next(
+            (
+                item.get("value") for item in record["measurements"]
+                if isinstance(item, dict) and item.get("type") == "condition" and isinstance(item.get("value"), str)
+            ),
+            None,
+        )
+        temperature = value_for(record, "temperature")
+        feels_like = value_for(record, "feels_like") if intent == "current_weather" else None
+        wind = value_for(record, "wind_speed")
+        humidity = value_for(record, "humidity")
+        parts = []
+        if isinstance(condition, str) and condition.strip():
+            parts.append(condition.strip())
+        if temperature is not None:
+            parts.append(f"a temperature of {format_weather_number(temperature)}°C")
+        if feels_like is not None:
+            parts.append(f"a feels-like reading of {format_weather_number(feels_like)}°C")
+        if wind is not None and intent == "outdoor":
+            parts.append(f"a wind speed of {format_weather_number(wind)} m/s")
+        if humidity is not None and intent == "outdoor":
+            parts.append(f"humidity of {format_weather_number(humidity)}%")
+        if not parts:
+            return None
+        if len(parts) == 1:
+            return parts[0]
+        if len(parts) == 2:
+            return f"{parts[0]} and {parts[1]}"
+        return f"{', '.join(parts[:-1])}, and {parts[-1]}"
+
+    if summary_type == "forecast":
+        records = weather_summary.get("records")
+        if not isinstance(records, list) or not records:
+            return None
+        record = records[0]
+        if not isinstance(record, dict):
+            return None
+        temperature = value_for(record, "temperature")
+        low = value_for(record, "temperature_low")
+        high = value_for(record, "temperature_high")
+        condition = next(
+            (
+                item.get("value") for item in record.get("measurements", [])
+                if isinstance(item, dict) and item.get("type") == "condition" and isinstance(item.get("value"), str)
+            ),
+            None,
+        )
+        probability = value_for(record, "precipitation_probability")
+        rain_amount = value_for(record, "rain_amount")
+        date_text = record.get("date")
+        readable_date = format_readable_weather_date(date_text)
+        forecast_label = f"the forecast for {readable_date}" if readable_date else "the original forecast"
+        partial_coverage = record.get("coverage") == "partial"
+        facts = []
+        if intent == "clothing" and temperature is not None:
+            facts.append(f"has a representative forecast interval around {format_weather_number(temperature)}°C")
+        elif low is not None and high is not None:
+            range_text = f"ranges from {format_weather_number(low)}°C to {format_weather_number(high)}°C"
+            facts.append(
+                f"available interval temperatures {range_text}"
+                if partial_coverage
+                else range_text
+            )
+        elif high is not None:
+            facts.append(f"available intervals reach {format_weather_number(high)}°C" if partial_coverage else f"has a high of {format_weather_number(high)}°C")
+        elif low is not None:
+            facts.append(f"available intervals fall to {format_weather_number(low)}°C" if partial_coverage else f"has a low of {format_weather_number(low)}°C")
+        if intent == "clothing" and low is not None and high is not None:
+            facts.append(
+                f"available interval temperatures range from {format_weather_number(low)}°C to {format_weather_number(high)}°C"
+                if partial_coverage
+                else f"has a forecast low of {format_weather_number(low)}°C and a high of {format_weather_number(high)}°C"
+            )
+        if isinstance(condition, str) and condition.strip():
+            facts.append(f"shows {condition.strip()}")
+        if probability is not None:
+            facts.append(
+                f"has a peak {format_weather_number(probability)}% precipitation chance across the available three-hour intervals"
+            )
+        if rain_amount is not None and rain_amount > 0:
+            interval_label = "available forecast intervals" if partial_coverage else "forecast intervals"
+            facts.append(f"reports {format_weather_number(rain_amount)} mm of rain across the {interval_label}")
+        if partial_coverage:
+            facts.append("covers available intervals only, not necessarily the full local day")
+        if not facts:
+            return forecast_label
+        if len(facts) == 1:
+            return f"{forecast_label} {facts[0]}"
+        if len(facts) == 2:
+            joined_facts = f"{facts[0]} and {facts[1]}"
+        else:
+            joined_facts = f"{', '.join(facts[:-1])}, and {facts[-1]}"
+        return f"{forecast_label} {joined_facts}"
+
+    return None
+
+
+def _format_partial_forecast_scope_note(weather_summary):
+    """Keep the saved partial-day limitation visible in later explanations."""
+    if not isinstance(weather_summary, dict) or weather_summary.get("type") != "forecast":
+        return None
+    records = weather_summary.get("records")
+    if not isinstance(records, list) or not records or not isinstance(records[0], dict):
+        return None
+    record = records[0]
+    if record.get("coverage") != "partial":
+        return None
+
+    measurements = record.get("measurements")
+    measurements = measurements if isinstance(measurements, list) else []
+    values = {}
+    for measurement in measurements:
+        if not isinstance(measurement, dict):
+            continue
+        measurement_type = measurement.get("type")
+        if measurement_type in {"temperature_low", "temperature_high", "temperature"}:
+            value = measurement.get("value")
+            if is_valid_weather_number(value):
+                values[measurement_type] = value
+
+    note = "The saved forecast covers available intervals only"
+    low = values.get("temperature_low")
+    high = values.get("temperature_high")
+    if low is not None and high is not None:
+        note += (
+            f", with temperatures ranging from {format_weather_number(low)}°C "
+            f"to {format_weather_number(high)}°C"
+        )
+    representative = values.get("temperature")
+    if representative is not None:
+        note += f" and a representative interval near {format_weather_number(representative)}°C"
+    note += "; it may not cover the full local day."
+    return note
+
+
+def handle_contextual_explanation(history, tone_prefs):
+    """Explain a saved recommendation from its original evidence, not today's weather."""
+    previous_turn = find_previous_weather_turn(history)
+    if not isinstance(previous_turn, dict):
+        return "I don't have enough context from the previous weather exchange to explain that reliably."
+
+    clarified_city = previous_turn.get("_location_clarification_request")
+    if isinstance(clarified_city, str) and clarified_city.strip():
+        return (
+            f"I can't explain a weather recommendation for {clarified_city} because the earlier request "
+            f"was not evaluated for that location. Please select {clarified_city} as your active location first."
+        )
+
+    prior_intent = previous_turn.get("_resolved_intent")
+    if prior_intent not in CONTEXT_PRESERVING_INTENTS:
+        return "I don't have enough context from the previous weather exchange to explain that reliably."
+
+    assistant_context = previous_turn.get("_assistant_context")
+    if not isinstance(assistant_context, dict):
+        assistant_context = _contextual_snapshot(previous_turn, prior_intent)
+    weather_summary = assistant_context.get("weather_summary")
+    date_context = assistant_context.get("date_context")
+    evidence = _format_original_weather_evidence(
+        weather_summary, prior_intent, date_context
+    )
+    reasons = assistant_context.get("recommendation_reasons")
+    reasons = reasons if isinstance(reasons, dict) else {}
+    reason_record = reasons.get(prior_intent)
+    reason_record = reason_record if isinstance(reason_record, dict) else {}
+    original_reason = reason_record.get("reason")
+    profile_reason = reason_record.get("profile_reason")
+    partial_forecast_note = _format_partial_forecast_scope_note(weather_summary)
+    cards = assistant_context.get("recommendation_cards")
+    cards = cards if isinstance(cards, list) else []
+    matching_card = next(
+        (card for card in cards if isinstance(card, dict) and card.get("category") == prior_intent),
+        None,
+    )
+
+    readable_date = format_readable_weather_date(
+        weather_summary.get("date") if isinstance(weather_summary, dict)
+        else date_context.get("date") if isinstance(date_context, dict)
+        else None
+    )
+
+    if prior_intent == "outdoor" and evidence:
+        observation_date = f" from the observation on {readable_date}" if readable_date else " from the original observation"
+        core = f"I assessed {evidence}{observation_date} against the outdoor guidance rules."
+        if isinstance(profile_reason, str) and profile_reason.strip():
+            core += f" {profile_reason.strip()}"
+        elif isinstance(original_reason, str) and original_reason.strip():
+            core += f" {original_reason.strip()}"
+        return format_assistant_reply("", core, "", tone_prefs)
+
+    if prior_intent == "clothing" and (evidence or original_reason or matching_card):
+        item_label = None
+        if isinstance(matching_card, dict) and isinstance(matching_card.get("items"), list):
+            item_label = next(
+                (item.get("label") for item in matching_card["items"] if isinstance(item, dict) and item.get("category") == "outerwear" and isinstance(item.get("label"), str)),
+                None,
+            )
+        title = item_label or (matching_card.get("title") if isinstance(matching_card, dict) else None)
+        if isinstance(title, str) and title.strip() and evidence:
+            if isinstance(weather_summary, dict) and weather_summary.get("type") == "forecast":
+                source_date = format_readable_weather_date(
+                    date_context.get("date") if isinstance(date_context, dict) else None
+                )
+                source = f"the saved forecast for {source_date}" if source_date else "the saved forecast"
+            else:
+                source = f"the current observation from {readable_date}" if readable_date else "the original current observation"
+            if partial_forecast_note:
+                core = f"I suggested {title.strip()} based on {source}. {partial_forecast_note}"
+                if isinstance(original_reason, str) and original_reason.strip():
+                    core += f" {original_reason.strip()}"
+            elif isinstance(original_reason, str) and original_reason.strip():
+                core = f"I suggested {title.strip()} based on {source}. {original_reason.strip()}"
+            else:
+                core = f"I suggested {title.strip()} based on {source}: {evidence}."
+        elif isinstance(original_reason, str) and original_reason.strip():
+            core = f"I chose that clothing advice because {original_reason.strip()}"
+        else:
+            core = f"I based the clothing suggestion on {evidence}."
+        if isinstance(profile_reason, str) and profile_reason.strip() and profile_reason.strip().casefold() not in core.casefold():
+            core += f" {profile_reason.strip()}"
+        return format_assistant_reply("", core, "", tone_prefs)
+
+    if prior_intent == "rain" and (evidence or original_reason or matching_card):
+        if evidence:
+            if isinstance(weather_summary, dict) and weather_summary.get("type") == "forecast":
+                core = f"I based the rain-preparation advice on {evidence}."
+            else:
+                core = f"I based the rain-preparation advice on the original observation: {evidence}."
+        else:
+            core = f"I based that rain-preparation advice on {original_reason.strip()}"
+        if isinstance(profile_reason, str) and profile_reason.strip():
+            core += f" {profile_reason.strip()}"
+        elif isinstance(original_reason, str) and original_reason.strip() and evidence:
+            core += f" The rule noted that {original_reason.strip()}"
+        return format_assistant_reply("", core, "", tone_prefs)
+
+    if prior_intent in {"forecast", "current_weather"} and evidence:
+        return format_assistant_reply("", f"The original answer used {evidence}.", "", tone_prefs)
+
+    if prior_intent == "alerts":
+        return format_assistant_reply(
+            "",
+            "That was a Clima-generated local check based on available readings and saved thresholds, not an official warning.",
+            "",
+            tone_prefs,
+        )
+
+    previous_reply = previous_turn.get("response")
+    if prior_intent == "outdoor" and isinstance(previous_reply, str) and "Activity assessment:" in previous_reply:
+        assessment = previous_reply.partition("Activity assessment:")[2].strip()
+        if assessment:
+            return format_assistant_reply(
+                "", f"The outdoor rule used this assessment: {assessment}", "", tone_prefs
+            )
+    if prior_intent == "outdoor" and isinstance(previous_reply, str) and "isn't available because these recommendations use current weather observations" in previous_reply:
+        return format_assistant_reply(
+            "",
+            "Future outdoor guidance is unavailable because the existing activity rules evaluate current observations only.",
+            "",
+            tone_prefs,
+        )
+
+    date_word = date_context.get("label") if isinstance(date_context, dict) else None
+    if date_word:
+        return (
+            f"I can explain the {prior_intent.replace('_', ' ')} guidance for {date_word}, "
+            "but this older conversation record does not include its original weather evidence."
+        )
+
+    # Older records may not contain structured snapshots, so explain the limitation honestly.
+    return "I don't have enough of the original weather details to explain that recommendation reliably."
 
 
 def handle_unsupported(tone_prefs):
@@ -1827,7 +2993,7 @@ def process_assistant_request(payload):
     weather_focus = preferences.get("weatherFocus", [])
     sensitivities = preferences.get("weatherSensitivities", [])
     activities = preferences.get("activities", [])
-    main_activity = user.get("activity", "Walking")
+    main_activity = user.get("activity", "")
 
     if not prompt:
         return {
@@ -1918,12 +3084,46 @@ def process_assistant_request(payload):
 
     # Acknowledgments need no location data, so answer them before weather guards.
     if intent == "acknowledgment":
-        return {
+        response = {
             "success": True,
             "intent": intent,
             "reply": handle_acknowledgment(prompt, tone_prefs),
             "location": location.get("display") or location.get("city") or "Unknown",
         }
+        inherited_context = _inherited_assistant_context(history)
+        if inherited_context is not None:
+            response["assistant_context"] = inherited_context
+        return response
+
+    clarified_city = find_previous_location_clarification(history)
+    if (
+        clarified_city
+        and intent in WEATHER_CONTEXT_INTENTS
+        and not extract_explicit_weather_location(prompt)
+        and not requested_location_matches_selected(clarified_city, location)
+    ):
+        reply = (
+            f"I still need you to select {clarified_city} as your active location before I can answer "
+            "that weather follow-up."
+        )
+        return {
+            "success": True,
+            "intent": intent,
+            "reply": reply,
+            "location": location.get("display") or location.get("city") or "Unknown",
+        }
+
+    if intent == "explanation" and is_contextual_explanation_follow_up(prompt):
+        response = {
+            "success": True,
+            "intent": intent,
+            "reply": handle_contextual_explanation(history, tone_prefs),
+            "location": location.get("display") or location.get("city") or "Unknown",
+        }
+        inherited_context = _inherited_assistant_context(history)
+        if inherited_context is not None:
+            response["assistant_context"] = inherited_context
+        return response
 
     # 2. Unsupported / non-weather queries
     if intent == "unsupported":
@@ -1991,12 +3191,16 @@ def process_assistant_request(payload):
             reply = f"I don't have that measurement in the forecast for {day_label} in {location.get('city')}."
         else:
             reply = f"I don't have that measurement for the selected forecast date in {location.get('city')}."
-        return {
+        response = {
             "success": True,
             "intent": intent,
             "reply": reply,
             "location": location.get("display") or location.get("city") or "Unknown",
         }
+        context = _unavailable_assistant_context(intent, location, date_resolution)
+        if context is not None:
+            response["assistant_context"] = context
+        return response
 
     # Outdoor suitability still needs current wind and humidity; clothing has a separate exact-day forecast path.
     if intent == "outdoor" and date_resolution.get("requested"):
@@ -2020,12 +3224,16 @@ def process_assistant_request(payload):
                 reply = f"{subject} for {day_label} isn't available because these recommendations use current weather observations."
             else:
                 reply = f"{subject} for that forecast date is unavailable because these recommendations use current weather observations."
-            return {
+            response = {
                 "success": True,
                 "intent": intent,
                 "reply": reply,
                 "location": location.get("display") or location.get("city") or "Unknown",
             }
+            context = _unavailable_assistant_context(intent, location, date_resolution)
+            if context is not None:
+                response["assistant_context"] = context
+            return response
 
     # Each handler records the exact shared rule results used in its reply, so cards
     # cannot drift to a second evaluation or a different forecast date.
@@ -2102,6 +3310,8 @@ def process_assistant_request(payload):
             tone_prefs,
             location,
             recommendation_results,
+            clothing_style,
+            sensitivities,
         )
     elif intent == "alerts":
         reply = handle_alerts(weather, sensitivities, tone_prefs, location)
@@ -2121,6 +3331,31 @@ def process_assistant_request(payload):
     )
     if recommendation_cards:
         response["recommendation_cards"] = recommendation_cards
+    weather_summary = build_weather_summary(
+        intent,
+        weather,
+        forecast,
+        location,
+        location_local_date,
+        date_resolution,
+        explicitly_current=explicitly_current,
+        prompt=prompt,
+        recommendation_results=recommendation_results,
+    )
+    if weather_summary is not None:
+        response["weather_summary"] = weather_summary
+    assistant_context = _build_assistant_context(
+        intent,
+        location,
+        date_resolution,
+        location_local_date,
+        weather_summary,
+        recommendation_cards,
+        recommendation_results,
+        date_expression,
+    )
+    if assistant_context is not None:
+        response["assistant_context"] = assistant_context
     return response
 
 

@@ -276,6 +276,99 @@ recommendationEndpointRejects(
     'Blank profile location does not fall back to another city'
 );
 
+// Reproduce the observed Paris local-day summary from cached provider intervals.
+$parisRequest = climaRecommendationDecodeRequest(
+    '{"locationSource":"active","location":{"city":"paris"}}'
+);
+$parisParameters = climaRecommendationCacheParameters($parisRequest);
+$parisCurrentKey = climaBuildWeatherCacheKey('current_weather', $parisParameters);
+$parisForecastKey = climaBuildWeatherCacheKey('forecast', $parisParameters);
+$parisCurrentCache = [
+    'main' => ['temp' => 9, 'feels_like' => 9, 'humidity' => 96],
+    'wind' => ['speed' => 2.1],
+    'weather' => [['main' => 'Clouds', 'description' => 'overcast clouds']],
+    'timezone' => 3600,
+];
+$parisForecastIntervals = [];
+foreach ([0 => 4, 3 => 6, 6 => 8, 9 => 9, 12 => 9, 15 => 12, 18 => 10, 21 => 8] as $hour => $temperature) {
+    $localTime = new DateTimeImmutable(
+        sprintf('2026-12-09 %02d:00:00', $hour),
+        new DateTimeZone('Europe/Paris')
+    );
+    $interval = [
+        'dt' => $localTime->getTimestamp(),
+        'main' => ['temp' => $temperature, 'temp_max' => $temperature, 'temp_min' => $temperature],
+        'weather' => [['main' => 'Clouds', 'description' => 'overcast clouds']],
+        'pop' => 0.29,
+        'rain' => ['3h' => 0.0],
+    ];
+    if ($hour === 12) $interval['rain']['3h'] = 0.1;
+    $parisForecastIntervals[] = $interval;
+}
+$parisReferenceTimestamp = (new DateTimeImmutable(
+    '2026-12-09 12:00:00',
+    new DateTimeZone('Europe/Paris')
+))->getTimestamp();
+$parisCache = [
+    'current_weather' => [$parisCurrentKey => $parisCurrentCache],
+    'forecast' => [$parisForecastKey => $parisForecastIntervals],
+];
+$parisCacheReader = static function (string $type, string $key) use ($parisCache): ?array {
+    return $parisCache[$type][$key] ?? null;
+};
+$parisWeather = climaRecommendationReadCachedWeather(
+    $parisCacheReader,
+    $parisRequest,
+    $parisReferenceTimestamp
+);
+$parisSharedDay = climaAggregateDailyForecast($parisForecastIntervals, 3600)[0];
+$parisPythonDay = $parisWeather['dailyForecast'][0] ?? [];
+recommendationEndpointTest(
+    $parisParameters['weather_query'] === 'q=paris' &&
+        $parisWeather['localDate'] === '2026-12-09' &&
+        $parisPythonDay['date'] === '2026-12-09' &&
+        $parisPythonDay['coverage'] === 'complete' &&
+        $parisPythonDay['condition'] === 'Clouds' &&
+        $parisPythonDay['precipitationProbability'] === 29.0 &&
+        $parisPythonDay['rainAmount'] === 0.1 &&
+        $parisSharedDay['highTemp'] === 12 &&
+        $parisSharedDay['lowTemp'] === 4 &&
+        $parisSharedDay['temp'] === 9,
+    'Paris cache extraction preserves the observed location-local date, coverage, temperatures, probability, and rainfall'
+);
+$parisResult = climaRecommendationRunPython(climaRecommendationBuildPythonPayload(
+    $parisWeather,
+    ['activity' => 'Studying', 'preferences' => []]
+));
+recommendationEndpointTest(
+    $parisResult['cards']['rain']['title'] === 'Rain precaution' &&
+        $parisResult['cards']['outdoor']['title'] === 'Plan outdoor time carefully',
+    'Observed Paris same-day rain evidence reaches Python and drives its existing rain and outdoor rules'
+);
+
+// A 29% general precipitation probability without rain-specific evidence must not imply an umbrella.
+$parisProbabilityOnlyIntervals = $parisForecastIntervals;
+foreach ($parisProbabilityOnlyIntervals as &$interval) unset($interval['rain']);
+unset($interval);
+$parisProbabilityOnlyCache = [
+    'current_weather' => [$parisCurrentKey => $parisCurrentCache],
+    'forecast' => [$parisForecastKey => $parisProbabilityOnlyIntervals],
+];
+$parisProbabilityOnlyWeather = climaRecommendationReadCachedWeather(
+    static fn (string $type, string $key): ?array => $parisProbabilityOnlyCache[$type][$key] ?? null,
+    $parisRequest,
+    $parisReferenceTimestamp
+);
+$parisProbabilityOnlyResult = climaRecommendationRunPython(climaRecommendationBuildPythonPayload(
+    $parisProbabilityOnlyWeather,
+    ['activity' => 'Studying', 'preferences' => []]
+));
+recommendationEndpointTest(
+    $parisProbabilityOnlyResult['cards']['rain']['title'] === 'Rain-specific information unavailable' &&
+        !str_contains(strtolower($parisProbabilityOnlyResult['cards']['rain']['detail']), 'umbrella'),
+    'The 29% probability alone does not trigger an umbrella recommendation'
+);
+
 $identity = [
     'principal_type' => 'authenticated',
     'principal_key' => str_repeat('a', 64),

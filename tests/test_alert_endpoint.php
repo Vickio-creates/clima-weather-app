@@ -73,50 +73,81 @@ alertTest($methodResponse['status'] === 405, 'Unsupported HTTP methods are rejec
 $unauthenticatedResponse = alertRunEndpointRequest('POST');
 alertTest($unauthenticatedResponse['status'] === 401, 'Endpoint requires an authenticated session');
 
-$validWeather = climaAlertValidateRequestJson(
-    '{"weather":{"temperature":0,"windSpeed":0,"condition":"Clear"}}'
+$cityLocation = climaAlertDecodeLocationRequest(
+    '{"locationSource":"active","location":{"city":"Paris"}}'
 );
 alertTest(
-    $validWeather['temperature'] === 0 && $validWeather['windSpeed'] === 0,
-    'Valid zero measurements are preserved'
+    $cityLocation['source'] === 'active' && $cityLocation['city'] === 'Paris',
+    'A city-based active location is accepted'
 );
-
+$gpsLocation = climaAlertDecodeLocationRequest(
+    '{"locationSource":"active","location":{"lat":0,"lon":-73.5}}'
+);
 alertTest(
-    climaAlertValidateRequestJson('{"weather":{}}') === [],
-    'Missing measurements remain absent for an incomplete evaluation'
+    $gpsLocation['latitude'] === 0.0 && $gpsLocation['longitude'] === -73.5,
+    'Zero and negative GPS coordinates are preserved'
 );
-
+$cityCacheParameters = climaRecommendationCacheParameters($cityLocation);
+$gpsCacheParameters = climaRecommendationCacheParameters($gpsLocation);
+alertTest(
+    $cityCacheParameters === ['weather_query' => 'q=Paris', 'units' => 'metric'] &&
+    $gpsCacheParameters === ['weather_query' => 'lat=0&lon=-73.5', 'units' => 'metric'],
+    'Alert location identities use the same city and coordinate query format as the weather cache'
+);
+$profileLocationRequest = climaAlertDecodeLocationRequest('{"locationSource":"profile"}');
+$savedLocation = climaRecommendationResolveProfileLocation(['location' => 'Nantes, France']);
+alertTest(
+    $profileLocationRequest['source'] === 'profile' && $savedLocation['city'] === 'Nantes',
+    'Profile requests resolve the authenticated saved primary location'
+);
 alertTestRejects(
-    static fn() => climaAlertValidateRequestJson('{broken'),
+    static fn() => climaAlertDecodeLocationRequest('{broken'),
     400,
     'Malformed JSON is rejected'
 );
 alertTestRejects(
-    static fn() => climaAlertValidateRequestJson(str_repeat(' ', CLIMA_ALERT_REQUEST_MAX_BYTES + 1)),
+    static fn() => climaAlertDecodeLocationRequest(str_repeat(' ', CLIMA_ALERT_REQUEST_MAX_BYTES + 1)),
     413,
-    'Oversized JSON is rejected'
+    'Oversized location JSON is rejected'
 );
 alertTestRejects(
-    static fn() => climaAlertValidateRequestJson('{"weather":{"temperature":"0"}}'),
+    static fn() => climaAlertDecodeLocationRequest('{"locationSource":"active","location":{"lat":12}}'),
     422,
-    'Numeric strings are rejected'
+    'Incomplete GPS coordinate pairs are rejected'
 );
 alertTestRejects(
-    static fn() => climaAlertValidateRequestJson('{"weather":{"temperature":1e999}}'),
+    static fn() => climaAlertDecodeLocationRequest('{"locationSource":"active","location":{"lat":91,"lon":0}}'),
     422,
-    'Non-finite measurements are rejected'
+    'Out-of-range GPS coordinates are rejected'
 );
 alertTestRejects(
-    static fn() => climaAlertValidateRequestJson('{"weather":{"windSpeed":-0.1}}'),
+    static fn() => climaAlertDecodeLocationRequest('{"locationSource":"active","location":{"city":"Paris","weather":{"temperature":99}}}'),
     422,
-    'Negative wind speeds are rejected'
+    'Unsupported location fields are rejected'
 );
 alertTestRejects(
-    static fn() => climaAlertValidateRequestJson(
-        '{"weather":{"windSpeed":20},"notifications":{"types":{"weatherAlerts":true}}}'
-    ),
+    static fn() => climaAlertDecodeLocationRequest('{"locationSource":"active","location":{"city":"Paris"},"weather":{"temperature":99,"windSpeed":99}}'),
     422,
-    'Browser-supplied notification preferences are rejected'
+    'Browser-supplied weather measurements cannot enter the alert request contract'
+);
+
+$metadata = [
+    'REQUEST_METHOD' => 'POST', 'HTTP_HOST' => 'localhost:8000',
+    'HTTP_ORIGIN' => 'http://localhost:8000', 'CONTENT_TYPE' => 'application/json',
+    'CONTENT_LENGTH' => (string) (CLIMA_ALERT_REQUEST_MAX_BYTES + 1),
+];
+try {
+    climaAlertValidateRequestMetadata($metadata);
+    alertTest(false, 'Oversized declared request bodies are rejected');
+} catch (ClimaAlertRequestException $error) {
+    alertTest($error->httpStatus === 413, 'Oversized declared request bodies are rejected');
+}
+alertTestRejects(
+    static fn() => climaAlertValidateRequestMetadata(array_replace($metadata, [
+        'CONTENT_LENGTH' => '1', 'CONTENT_TYPE' => 'text/plain',
+    ])),
+    415,
+    'Unsupported request content types are rejected'
 );
 
 $sameOriginServer = [
@@ -138,6 +169,65 @@ alertTest(
     'Requests without an Origin header fail CSRF origin check'
 );
 
+$rateIdentity = [
+    'principal_type' => 'authenticated',
+    'principal_key' => str_repeat('a', 64),
+    'ip_key' => str_repeat('b', 64),
+];
+$alertRules = climaRateLimitRulesForRequest('alerts', $rateIdentity);
+alertTest(
+    count($alertRules) === 2 &&
+    $alertRules[0]['scope'] === 'alerts_ip_aggregate' &&
+    $alertRules[0]['limit'] === 60 && $alertRules[0]['window_seconds'] === 60 &&
+    $alertRules[1]['scope'] === 'alerts_user' &&
+    $alertRules[1]['limit'] === 12 && $alertRules[1]['window_seconds'] === 60,
+    'Alerts use dedicated per-IP and per-user limits suitable for page and Dashboard checks'
+);
+try {
+    climaAlertAssertRequestAllowed(false);
+    alertTest(false, 'An exhausted Alerts limit maps to HTTP 429');
+} catch (ClimaAlertRequestException $error) {
+    alertTest($error->httpStatus === 429, 'An exhausted Alerts limit maps to HTTP 429');
+}
+
+final class AlertUnavailableRateLimitPdo extends PDO
+{
+    public function __construct() {}
+    public function beginTransaction(): bool { return false; }
+    public function inTransaction(): bool { return false; }
+}
+try {
+    climaRateLimitConsume(new AlertUnavailableRateLimitPdo(), $alertRules);
+    alertTest(false, 'Rate-limit storage failure is not treated as an allowed request');
+} catch (ClimaApiProtectionException) {
+    alertTest(true, 'Rate-limit storage failure is not treated as an allowed request');
+}
+
+$trustedWeather = climaAlertWeatherFromCurrentData([
+    'main' => ['temp' => 0],
+    'wind' => ['speed' => 15],
+    'weather' => [['main' => 'Clouds']],
+]);
+alertTest(
+    $trustedWeather['temperature'] === 0.0 && $trustedWeather['windSpeed'] === 15.0,
+    'Validated trusted weather preserves zero temperature and measured wind'
+);
+$unknownWindWeather = climaAlertWeatherFromCurrentData([
+    'main' => ['temp' => -10],
+    'wind' => [],
+    'weather' => [['main' => 'Snow']],
+]);
+alertTest(
+    $unknownWindWeather['temperature'] === -10.0 && !array_key_exists('windSpeed', $unknownWindWeather),
+    'A missing trusted wind measurement remains unavailable rather than becoming calm'
+);
+try {
+    climaAlertWeatherFromCurrentData(['main' => [], 'wind' => [], 'weather' => []]);
+    alertTest(false, 'Current weather with no usable measurements is unavailable');
+} catch (ClimaRecommendationWeatherUnavailableException) {
+    alertTest(true, 'Current weather with no usable measurements is unavailable');
+}
+
 $profile = [
     'notifications' => [
         'types' => [
@@ -146,14 +236,14 @@ $profile = [
         ],
     ],
 ];
-$pythonPayload = climaAlertBuildPythonPayload(['windSpeed' => 15], $profile);
+$pythonPayload = climaAlertBuildPythonPayload($trustedWeather, $profile);
 alertTest(
     $pythonPayload['notifications'] === $profile['notifications'] &&
-    !array_key_exists('notifications', $validWeather),
+    !array_key_exists('notifications', $trustedWeather),
     'Python preferences are copied from the authenticated profile only'
 );
 
-$evaluation = climaAlertRunPython(climaAlertBuildPythonPayload(['windSpeed' => 15], $profile));
+$evaluation = climaAlertRunPython(climaAlertBuildPythonPayload($trustedWeather, $profile));
 alertTest(
     $evaluation['evaluationStatus'] === 'complete' &&
     ($evaluation['advisories'][0]['type'] ?? null) === 'strong_wind' &&

@@ -124,6 +124,93 @@
    4. MOBILE DEVICES (<= 640px)
    ------------------------------------------------------------- */
 @media (max-width: 640px) {
+    /* A compact, scrollable nav keeps the mobile conversation in view. */
+    .assistant-shell .app-sidebar {
+        position: relative;
+        gap: 7px;
+        padding: 8px 12px 10px;
+        overflow: hidden;
+    }
+
+    .assistant-shell .sidebar-brand {
+        width: fit-content;
+        gap: 8px;
+        padding: 2px 6px;
+        font-size: 20px;
+    }
+
+    .assistant-shell .sidebar-brand .brand-mark {
+        width: 34px;
+        height: 34px;
+        border-radius: 10px;
+    }
+
+    .assistant-shell .sidebar-brand .brand-mark svg {
+        width: 20px;
+        height: 20px;
+    }
+
+    .assistant-shell .sidebar-nav {
+        flex: 0 0 auto;
+        flex-direction: row;
+        gap: 5px;
+        min-width: 0;
+        max-width: 100%;
+        overflow-x: auto;
+        overflow-y: hidden;
+        padding-bottom: 3px;
+        scrollbar-width: thin;
+    }
+
+    .assistant-shell .sidebar-link {
+        flex: 0 0 auto;
+        gap: 6px;
+        min-height: 40px;
+        padding: 0 10px;
+        border-radius: 11px;
+        font-size: 12px;
+        white-space: nowrap;
+    }
+
+    .assistant-shell .sidebar-link span {
+        white-space: nowrap;
+    }
+
+    .assistant-shell .sidebar-link svg {
+        width: 17px;
+        height: 17px;
+    }
+
+    .assistant-shell .sidebar-divider {
+        display: none;
+    }
+
+    .assistant-shell .sidebar-logout {
+        position: absolute;
+        top: 7px;
+        right: 12px;
+        display: grid;
+        place-items: center;
+        width: 36px;
+        min-height: 36px;
+        margin: 0;
+        padding: 7px;
+        border-radius: 10px;
+    }
+
+    .assistant-shell .sidebar-logout span {
+        display: none;
+    }
+
+    .assistant-shell .sidebar-logout svg {
+        width: 18px;
+        height: 18px;
+    }
+
+    .assistant-chat-main {
+        min-height: 0;
+    }
+
     .assistant-chat-header {
         padding: 14px 16px;
         flex-wrap: wrap;
@@ -149,8 +236,8 @@
     .assistant-messages-container {
         padding: 18px 14px;
         gap: 16px;
-        max-height: 55vh;
-        min-height: 320px;
+        max-height: 50vh;
+        min-height: 240px;
     }
 
     .assistant-welcome-card {
@@ -220,7 +307,20 @@
     }
 
     .assistant-weather-panel {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
         padding: 20px 14px 32px;
+        gap: 10px;
+    }
+
+    .assistant-weather-panel .location-card,
+    .assistant-weather-panel .primary-weather-card {
+        grid-column: 1 / -1;
+    }
+
+    .assistant-weather-panel .weather-panel-card {
+        min-width: 0;
+        padding: 14px;
     }
 
     .primary-weather-row {
@@ -239,6 +339,17 @@
 
     .weather-panel-temp {
         font-size: 32px;
+    }
+}
+
+@media (max-width: 380px) {
+    .assistant-weather-panel {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .assistant-weather-panel .location-card,
+    .assistant-weather-panel .primary-weather-card {
+        grid-column: auto;
     }
 }
 

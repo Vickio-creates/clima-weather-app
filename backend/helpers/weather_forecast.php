@@ -41,7 +41,8 @@ function climaAggregateDailyForecast(array $items, int $timezoneOffset = 0): arr
         // Determine timestamp from unix dt or formatted dt_txt string
         $timestamp = (int) ($item['dt'] ?? 0);
         if ($timestamp <= 0 && isset($item['dt_txt']) && is_string($item['dt_txt'])) {
-            $parsed = strtotime($item['dt_txt']);
+            // OpenWeather's text timestamps are UTC; do not let the PHP server timezone shift a local-date group.
+            $parsed = strtotime($item['dt_txt'] . ' UTC');
             if ($parsed !== false) {
                 $timestamp = $parsed;
             }
@@ -65,8 +66,12 @@ function climaAggregateDailyForecast(array $items, int $timezoneOffset = 0): arr
         // Extract condition
         $weatherList = $item['weather'] ?? [];
         $weather0 = isset($weatherList[0]) && is_array($weatherList[0]) ? $weatherList[0] : [];
-        $condition = (string) ($weather0['main'] ?? 'Unknown');
-        $description = (string) ($weather0['description'] ?? 'Unknown');
+        $condition = is_string($weather0['main'] ?? null) && trim($weather0['main']) !== ''
+            ? trim($weather0['main'])
+            : null;
+        $description = is_string($weather0['description'] ?? null) && trim($weather0['description']) !== ''
+            ? trim($weather0['description'])
+            : null;
 
         // Extract precipitation probability (pop: float 0.0 to 1.0)
         $pop = isset($item['pop']) && is_numeric($item['pop']) ? (float) $item['pop'] : null;
@@ -85,6 +90,7 @@ function climaAggregateDailyForecast(array $items, int $timezoneOffset = 0): arr
                 'temp_mins' => [],
                 'pops' => [],
                 'rain_volumes' => [],
+                'local_timestamps' => [],
                 'midday_candidate' => null,
                 'midday_distance' => 99,
             ];
@@ -105,6 +111,7 @@ function climaAggregateDailyForecast(array $items, int $timezoneOffset = 0): arr
         if ($rain3h !== null) {
             $days[$localDate]['rain_volumes'][] = $rain3h;
         }
+        $days[$localDate]['local_timestamps'][] = $localTimestamp;
 
         // Distance from midday (12:00) to select the most representative daytime condition
         $distance = abs($localHour - 12);
@@ -127,17 +134,17 @@ function climaAggregateDailyForecast(array $items, int $timezoneOffset = 0): arr
         $highCandidates = array_merge($data['temp_maxes'], $data['temps']);
         $lowCandidates = array_merge($data['temp_mins'], $data['temps']);
 
-        if (empty($highCandidates) && empty($lowCandidates)) {
-            continue;
-        }
-
-        $high = !empty($highCandidates) ? round(max($highCandidates)) : round(min($lowCandidates));
-        $low = !empty($lowCandidates) ? round(min($lowCandidates)) : round(max($highCandidates));
+        // A missing side of the range stays unavailable; the opposite extreme is not a substitute.
+        $high = !empty($highCandidates) ? round(max($highCandidates)) : null;
+        $low = !empty($lowCandidates) ? round(min($lowCandidates)) : null;
 
         $candidate = $data['midday_candidate'] ?? [];
-        $repTemp = isset($candidate['temp']) && $candidate['temp'] !== null ? round((float) $candidate['temp']) : $high;
-        $repCondition = $candidate['condition'] ?? 'Unknown';
-        $repDescription = $candidate['description'] ?? 'Unknown';
+        // The representative value belongs to the selected interval, not to the daily high.
+        $repTemp = isset($candidate['temp']) && $candidate['temp'] !== null
+            ? round((float) $candidate['temp'])
+            : null;
+        $repCondition = $candidate['condition'] ?? null;
+        $repDescription = $candidate['description'] ?? null;
 
         // Peak precipitation probability for the day (expressed as an integer percentage 0-100)
         $peakPop = !empty($data['pops']) ? (int) round(max($data['pops']) * 100) : null;
@@ -147,11 +154,12 @@ function climaAggregateDailyForecast(array $items, int $timezoneOffset = 0): arr
 
         $summary = [
             'date' => $date,
-            'highTemp' => (int) $high,
-            'lowTemp' => (int) $low,
-            'temp' => (int) $repTemp,
+            'highTemp' => $high === null ? null : (int) $high,
+            'lowTemp' => $low === null ? null : (int) $low,
+            'temp' => $repTemp === null ? null : (int) $repTemp,
             'condition' => $repCondition,
             'description' => $repDescription,
+            'coverage' => climaForecastDayCoverage($data['local_timestamps']),
         ];
 
         if ($peakPop !== null) {
@@ -165,4 +173,130 @@ function climaAggregateDailyForecast(array $items, int $timezoneOffset = 0): arr
     }
 
     return $dailySummaries;
+}
+
+/**
+ * Mark a date complete only when its local-day bounds and three-hour intervals are present.
+ * This conservative label prevents partial first or last forecast days looking complete.
+ */
+function climaForecastDayCoverage(array $localTimestamps): string
+{
+    $timestamps = array_values(array_unique(array_filter(
+        $localTimestamps,
+        static fn ($value): bool => is_int($value) || is_float($value)
+    )));
+    sort($timestamps, SORT_NUMERIC);
+
+    if (count($timestamps) < 7) {
+        return 'partial';
+    }
+
+    $secondsIntoDay = static fn ($timestamp): int => (int) ($timestamp % 86400);
+    if ($secondsIntoDay($timestamps[0]) > 3 * 3600 || $secondsIntoDay($timestamps[count($timestamps) - 1]) < 21 * 3600) {
+        return 'partial';
+    }
+
+    for ($index = 1, $count = count($timestamps); $index < $count; $index++) {
+        if ($timestamps[$index] - $timestamps[$index - 1] > 3 * 3600) {
+            return 'partial';
+        }
+    }
+
+    return 'complete';
+}
+
+/** Project shared aggregates into the older, smaller Dashboard forecast shape. */
+function climaBuildLegacyDailyForecast(array $dailySummaries): array
+{
+    $legacy = [];
+    foreach ($dailySummaries as $day) {
+        if (!is_array($day) || !is_string($day['date'] ?? null)) {
+            continue;
+        }
+        $legacy[] = [
+            'date' => $day['date'],
+            'temp' => $day['temp'] ?? null,
+            'highTemp' => $day['highTemp'] ?? null,
+            'lowTemp' => $day['lowTemp'] ?? null,
+            'condition' => $day['condition'] ?? null,
+            'description' => $day['description'] ?? null,
+            'coverage' => in_array($day['coverage'] ?? null, ['complete', 'partial'], true)
+                ? $day['coverage']
+                : 'partial',
+        ];
+    }
+    return $legacy;
+}
+
+/** Select future three-hour intervals in location-local day parts for the current date. */
+function climaBuildTodayGlance(array $items, int $timezoneOffset, ?int $referenceTimestamp = null): array
+{
+    $now = $referenceTimestamp ?? time();
+    $today = gmdate('Y-m-d', $now + $timezoneOffset);
+    $tomorrow = gmdate('Y-m-d', $now + $timezoneOffset + 86400);
+    $currentHour = (int) gmdate('G', $now + $timezoneOffset);
+    $periods = [
+        ['period' => 'Morning', 'start' => 6, 'end' => 12, 'target' => 9],
+        ['period' => 'Afternoon', 'start' => 12, 'end' => 18, 'target' => 15],
+        ['period' => 'Evening', 'start' => 18, 'end' => 21, 'target' => 19.5],
+        ['period' => 'Night', 'start' => 21, 'end' => 24, 'target' => 22.5],
+    ];
+
+    $result = [];
+    foreach ($periods as $period) {
+        $bestItem = null;
+        $bestDistance = INF;
+        foreach ($items as $item) {
+            if (!is_array($item) || !is_numeric($item['dt'] ?? null)) {
+                continue;
+            }
+            $timestamp = (int) $item['dt'];
+            if ($timestamp < $now) {
+                continue;
+            }
+
+            $localTimestamp = $timestamp + $timezoneOffset;
+            $forecastDate = gmdate('Y-m-d', $localTimestamp);
+            $hour = (int) gmdate('G', $localTimestamp);
+            $minute = (int) gmdate('i', $localTimestamp);
+            $forecastHour = $hour + ($minute / 60);
+            $targetHour = $period['target'];
+
+            if ($forecastDate === $today) {
+                if ($forecastHour < $period['start'] || $forecastHour >= $period['end']) {
+                    continue;
+                }
+            } elseif (
+                $period['period'] === 'Night' &&
+                $currentHour >= 21 &&
+                $forecastDate === $tomorrow &&
+                $hour < 6
+            ) {
+                // After 9 PM, only still-future early hours can represent tonight.
+                $forecastHour += 24;
+                $targetHour = 27;
+            } else {
+                continue;
+            }
+
+            $distance = abs($forecastHour - $targetHour);
+            if ($distance < $bestDistance) {
+                $bestItem = $item;
+                $bestDistance = $distance;
+            }
+        }
+
+        $weatherList = is_array($bestItem['weather'] ?? null) ? $bestItem['weather'] : [];
+        $conditionEntry = isset($weatherList[0]) && is_array($weatherList[0]) ? $weatherList[0] : [];
+        $main = is_array($bestItem['main'] ?? null) ? $bestItem['main'] : [];
+        $result[] = [
+            'period' => $period['period'],
+            'temperature' => $bestItem !== null && is_numeric($main['temp'] ?? null)
+                ? round((float) $main['temp'])
+                : null,
+            'condition' => is_string($conditionEntry['main'] ?? null) ? $conditionEntry['main'] : null,
+            'description' => is_string($conditionEntry['description'] ?? null) ? $conditionEntry['description'] : null,
+        ];
+    }
+    return $result;
 }

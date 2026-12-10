@@ -1,6 +1,6 @@
 .app-footer {
     width: min(1328px, calc(100% - 48px));
-    margin: -40px auto 20px;
+    margin: 0 auto 20px;
     padding: 0 12px;
     display: flex;
     align-items: center;

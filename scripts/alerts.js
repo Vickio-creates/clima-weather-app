@@ -1,9 +1,6 @@
 (() => {
   "use strict";
 
-  const ACTIVE_LOCATION_KEY = "climaActiveLocation";
-  const CITY_PATTERN = /^[\p{L}\p{M}\p{Zs}.'’-]+$/u;
-  const MAX_CITY_LENGTH = 60;
   const elements = {};
   let authenticatedUser = null;
   let requestController = null;
@@ -107,6 +104,10 @@
       }
 
       updateCoordinateOnlyLocation(location, weatherData);
+      const locationRequest = window.ClimaLocation.recommendationPayload(location);
+      if (!locationRequest) {
+        throw new Error("alert_location_invalid");
+      }
       const alertResponse = await fetch("backend/alerts/generate.php", {
         method: "POST",
         credentials: "include",
@@ -114,7 +115,8 @@
           Accept: "application/json",
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ weather: extractAlertWeather(weatherData) }),
+        // The server resolves this identity against its validated weather cache; browser measurements are not trusted.
+        body: JSON.stringify(locationRequest),
         signal: requestController.signal,
       });
 
@@ -143,123 +145,21 @@
   }
 
   function resolveAlertsLocation(user) {
-    const active = readActiveLocation();
-    if (active.kind !== "none") return active;
-
-    if (!user || typeof user.location !== "string") return { kind: "none", key: "no-location" };
-    const saved = user.location.trim();
-    if (!saved) return { kind: "none", key: "no-location" };
-
-    const comma = saved.indexOf(",");
-    const city = (comma < 0 ? saved : saved.slice(0, comma)).trim();
-    const country = comma < 0 ? "" : saved.slice(comma + 1).trim();
-    if (!isValidCity(city)) return { kind: "none", key: "no-location" };
-
-    return {
-      kind: "location",
-      source: "profile",
-      city,
-      country,
-      display: saved,
-      coordinates: null,
-      key: `city:${city.toLocaleLowerCase()}|${country.toLocaleLowerCase()}`,
-    };
-  }
-
-  function readActiveLocation() {
-    let raw = null;
-    try {
-      raw = window.sessionStorage.getItem(ACTIVE_LOCATION_KEY);
-      if (raw === null) return { kind: "none" };
-      const stored = JSON.parse(raw);
-      if (!stored || typeof stored !== "object" || Array.isArray(stored)) {
-        return invalidActiveLocation("The selected location is incomplete.");
-      }
-
-      const city = typeof stored.city === "string" ? stored.city.trim() : "";
-      const country = typeof stored.country === "string" ? stored.country.trim() : "";
-      const display = typeof stored.display === "string" ? stored.display.trim() : "";
-      const hasLatitude = Object.prototype.hasOwnProperty.call(stored, "lat");
-      const hasLongitude = Object.prototype.hasOwnProperty.call(stored, "lon");
-      const hasCoordinates = hasLatitude || hasLongitude;
-      const latitude = normalizeCoordinate(stored.lat, -90, 90);
-      const longitude = normalizeCoordinate(stored.lon, -180, 180);
-
-      if (hasCoordinates && (latitude === null || longitude === null)) {
-        return invalidActiveLocation("The selected GPS location has incomplete or invalid coordinates.", display);
-      }
-
-      if (latitude !== null && longitude !== null) {
-        return {
-          kind: "location",
-          source: "active",
-          city: isValidCity(city) ? city : "",
-          country,
-          display: display || [city, country].filter(Boolean).join(", ") || "Current location",
-          coordinates: { lat: latitude, lon: longitude },
-          key: `coordinates:${String(latitude)}:${String(longitude)}`,
-        };
-      }
-
-      if (isValidCity(city)) {
-        return {
-          kind: "location",
-          source: "active",
-          city,
-          country,
-          display: display || [city, country].filter(Boolean).join(", "),
-          coordinates: null,
-          key: `city:${city.toLocaleLowerCase()}|${country.toLocaleLowerCase()}`,
-        };
-      }
-
-      return invalidActiveLocation("The selected location is incomplete.", display);
-    } catch {
-      // A present but malformed active choice must not silently become another city.
-      return raw === null
-        ? { kind: "none" }
-        : invalidActiveLocation("The selected location is invalid.");
+    const resolved = window.ClimaLocation.resolve(user);
+    if (resolved.status === "none") return { ...resolved, kind: "none" };
+    if (resolved.status === "unavailable") {
+      return {
+        ...resolved,
+        kind: "invalid",
+        message: "The selected location is incomplete or unavailable.",
+      };
     }
-  }
-
-  function invalidActiveLocation(message, display = "") {
-    return {
-      kind: "invalid",
-      source: "active",
-      city: "",
-      country: "",
-      display: display || "Selected location",
-      key: "invalid-active-location",
-      message,
-    };
-  }
-
-  function normalizeCoordinate(value, minimum, maximum) {
-    if (typeof value !== "number" && !(typeof value === "string" && value.trim() !== "")) {
-      return null;
-    }
-    const coordinate = Number(value);
-    return Number.isFinite(coordinate) && coordinate >= minimum && coordinate <= maximum
-      ? coordinate
-      : null;
-  }
-
-  function isValidCity(city) {
-    return typeof city === "string" && city.length > 0 &&
-      Array.from(city).length <= MAX_CITY_LENGTH && CITY_PATTERN.test(city);
+    return { ...resolved, kind: "location" };
   }
 
   function buildWeatherQuery(location) {
-    const query = new URLSearchParams();
-    if (location.coordinates) {
-      query.set("lat", String(location.coordinates.lat));
-      query.set("lon", String(location.coordinates.lon));
-    } else if (isValidCity(location.city)) {
-      query.set("city", location.city);
-    } else {
-      return null;
-    }
-    return query.toString();
+    const query = window.ClimaLocation.weatherParams(location);
+    return query ? query.toString() : null;
   }
 
   function renderLocation(location) {
@@ -291,15 +191,6 @@
     }
     return data.condition === undefined || data.condition === null ||
       (typeof data.condition === "string" && data.condition.length <= 100);
-  }
-
-  function extractAlertWeather(data) {
-    const weather = { available: true };
-    for (const field of ["temperature", "windSpeed"]) {
-      if (data[field] !== undefined) weather[field] = data[field];
-    }
-    if (data.condition !== undefined) weather.condition = data.condition;
-    return weather;
   }
 
   function isEvaluationResponse(result) {

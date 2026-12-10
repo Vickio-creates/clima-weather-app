@@ -1,6 +1,8 @@
 .dashboard-page {
     --dashboard-bg-image: url("../../assets/images/piotr-ams-g1Q9_3GQ9d0-unsplash.jpg");
     min-height: 100vh;
+    display: flex;
+    flex-direction: column;
     color: #fff;
     background: var(--dashboard-bg-image) no-repeat center center/cover;
     background-attachment: fixed;
@@ -8,10 +10,12 @@
 
 .dashboard-main {
     width: 100%;
+    flex: 1 0 auto;
+    min-height: 0;
     display: flex;
     flex-direction: column;
     align-items: center;
-    justify-content: flex-start;
+    justify-content: center;
     padding: 30px 40px 40px;
     box-sizing: border-box;
 }
@@ -399,9 +403,31 @@
 
 .ai-list li {
     display: flex;
-    align-items: center;
-    gap: 10px;
+    align-items: flex-start;
+    gap: 8px;
+    min-width: 0;
     font-size: 13px;
+}
+
+.ai-list-label {
+    flex: 0 0 40px;
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: normal;
+}
+
+.ai-list-summary {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: 13px;
+    line-height: 1.35;
+    letter-spacing: normal;
+    overflow: hidden;
+    overflow-wrap: break-word;
+    word-break: normal;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
 }
 
 .ai-input {
@@ -565,7 +591,8 @@
 .quick-cards-row {
     width: 100%;
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-auto-rows: 1fr;
     /* Split perfectly into 4 horizontal blocks */
     gap: 16px;
 }
@@ -578,6 +605,8 @@
     justify-content: space-between;
     gap: 12px;
     padding: 16px;
+    min-width: 0;
+    min-height: 100px;
     border-radius: 16px;
     box-sizing: border-box;
 }
@@ -599,7 +628,8 @@
 }
 
 .quick-card-text {
-    flex-grow: 1;
+    flex: 1 1 0;
+    min-width: 0;
 }
 
 .quick-card h3 {
@@ -607,13 +637,26 @@
     font-size: 12px;
     color: white;
     font-weight: 600;
+    overflow: hidden;
+    overflow-wrap: break-word;
+    word-break: normal;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
 }
 
 .quick-card p {
     margin: 2px 0 0;
     font-size: 14px;
     font-weight: 700;
-    white-space: nowrap;
+    line-height: 1.35;
+    white-space: normal;
+    overflow: hidden;
+    overflow-wrap: break-word;
+    word-break: normal;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
 }
 
 .quick-card[data-dashboard-alert-card] .quick-card-text {
@@ -623,8 +666,6 @@
 .quick-card[data-dashboard-alert-card] p {
     font-size: 12px;
     line-height: 1.4;
-    white-space: normal;
-    overflow-wrap: anywhere;
 }
 
 .status-dot {
@@ -682,11 +723,15 @@
     }
 
     .quick-cards-row {
-        grid-template-columns: repeat(2, 1fr);
+        grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 }
 
 @media (max-width: 950px) {
+    .dashboard-main {
+        justify-content: flex-start;
+    }
+
     .dashboard-page .app-layout {
         grid-template-columns: 1fr;
         gap: 24px;

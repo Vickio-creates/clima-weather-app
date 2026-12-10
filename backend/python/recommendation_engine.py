@@ -192,8 +192,8 @@ def is_forecast_precipitation_condition(condition):
     )
 
 
-def classify_forecast_rain(condition, precipitation_probability=None, rain_amount=None):
-    """Classify one forecast record using the evidence already used for rain advice."""
+def classify_forecast_precipitation(condition, precipitation_probability=None, rain_amount=None):
+    """Classify general forecast precipitation for outdoor guidance."""
     probability_valid = is_valid_precipitation_probability(precipitation_probability)
     amount_valid = is_valid_rain_amount(rain_amount)
     amount_indicates_rain = amount_valid and rain_amount > 0
@@ -216,6 +216,27 @@ def classify_forecast_rain(condition, precipitation_probability=None, rain_amoun
         or is_rain_probability_significant(precipitation_probability)
     ):
         return "indicated"
+    return "unavailable"
+
+
+def classify_forecast_rain(condition, precipitation_probability=None, rain_amount=None):
+    """Classify rain only when the forecast contains rain-specific evidence."""
+    probability_valid = is_valid_precipitation_probability(precipitation_probability)
+    amount_valid = is_valid_rain_amount(rain_amount)
+    amount_indicates_rain = amount_valid and rain_amount > 0
+    rain_condition = is_forecast_rain_condition(condition)
+    snow_condition = any(
+        word in str(condition or "").casefold() for word in ("snow", "sleet", "hail")
+    )
+
+    if probability_valid and precipitation_probability == 0 and (rain_condition or amount_indicates_rain or snow_condition):
+        return "conflicting"
+    if rain_condition or amount_indicates_rain:
+        return "indicated"
+    if probability_valid and precipitation_probability == 0 and not snow_condition:
+        return "unlikely"
+    # OpenWeather's pop field describes precipitation generally. It cannot by
+    # itself establish rainfall, and a snow condition must not become an umbrella cue.
     return "unavailable"
 
 
@@ -244,6 +265,27 @@ def _clothing_result(title, detail, reason, items):
     }
 
 
+def _recommendation_item(visual_id, category, label):
+    """Attach a stable visual key to the rule-selected item, not to its wording."""
+    return {"category": category, "label": label, "visual_id": visual_id}
+
+
+def _with_recommendation_items(result, items):
+    """Add visual items only when the selected rule already names that protection."""
+    annotated = dict(result)
+    annotated["items"] = items
+    return annotated
+
+
+def _with_profile_metadata(result, profile_influenced, include_metadata):
+    """Attach an internal signal only for callers that need to display profile-led advice."""
+    if not include_metadata or not isinstance(result, dict):
+        return result
+    annotated = dict(result)
+    annotated["profile_influenced"] = bool(profile_influenced)
+    return annotated
+
+
 # Create clothing recommendation.
 def get_clothing_advice(
     temperature,
@@ -251,8 +293,16 @@ def get_clothing_advice(
     clothing_preferences,
     weather_sensitivities=None,
     temperature_issue=None,
+    include_profile_metadata=False,
 ):
-    rainy = is_rainy_condition(condition)
+    def finish(result, profile_influenced=False):
+        return _with_profile_metadata(
+            result, profile_influenced, include_profile_metadata
+        )
+
+    condition_text = str(condition or "").casefold()
+    rainy = is_forecast_rain_condition(condition_text)
+    snowy = any(word in condition_text for word in ("snow", "sleet", "hail"))
 
     prefers_waterproof = has_preference(clothing_preferences, "Waterproof")
     prefers_warm = has_preference(clothing_preferences, "Warm Clothing")
@@ -260,132 +310,134 @@ def get_clothing_advice(
     cold_sensitive = has_preference(weather_sensitivities, "Sensitive to Cold")
     heat_sensitive = has_preference(weather_sensitivities, "Sensitive to Heat")
 
-    # Rain and waterproof preference get priority.
-    if rainy and prefers_waterproof:
-        return _clothing_result(
+    # Waterproof clothing can apply to rain or snow, but the explanation names the observed condition.
+    if (rainy or snowy) and prefers_waterproof:
+        wet_description = "Rainy conditions are possible" if rainy else "Snowy conditions are reported"
+        wet_reason = "Rain is detected" if rainy else "Snow is reported"
+        return finish(_clothing_result(
             "Waterproof outfit",
-            "Rainy or wet conditions are possible, so waterproof clothing is a good choice.",
-            "Rain is detected and your profile includes waterproof clothing.",
-            [{"category": "outerwear", "label": "a waterproof jacket or coat"}],
-        )
+            f"{wet_description}, so waterproof clothing may be a practical choice.",
+            f"{wet_reason} and your profile includes waterproof clothing.",
+            [_recommendation_item("waterproof_outerwear", "outerwear", "a waterproof jacket or coat")],
+        ), True)
 
     if temperature is None:
-        return _unavailable_advice(
+        return finish(_unavailable_advice(
             "Clothing",
             {"temperature": temperature_issue or "missing"},
             include_items=True,
-        )
+        ))
 
     if temperature <= 12 and cold_sensitive:
-        return _clothing_result(
+        return finish(_clothing_result(
             "Extra warmth recommended",
             "Based on your cold sensitivity, an extra layer may feel more comfortable.",
             f"The temperature is {temperature}°C and your profile notes cold sensitivity.",
             [
-                {"category": "outerwear", "label": "a warm jacket"},
-                {"category": "layers", "label": "an extra warm layer"},
-                {"category": "lower_body", "label": "comfortable trousers or another preferred lower-body option"},
-                {"category": "footwear", "label": "closed shoes"},
+                _recommendation_item("warm_jacket", "outerwear", "a warm jacket"),
+                _recommendation_item("thermal_layers", "layers", "an extra warm layer"),
+                _recommendation_item("comfortable_trousers", "lower_body", "comfortable trousers or another preferred lower-body option"),
+                _recommendation_item("closed_shoes", "footwear", "closed shoes"),
             ],
-        )
+        ), True)
 
     if temperature >= 24 and heat_sensitive:
-        return _clothing_result(
+        return finish(_clothing_result(
             "Light clothing recommended",
             "Based on your heat sensitivity, lighter clothing may feel more comfortable.",
             f"The temperature is {temperature}°C and your profile notes heat sensitivity.",
             [
-                {"category": "main_clothing", "label": "a light, breathable top"},
-                {"category": "lower_body", "label": "lightweight trousers or another comfortable lower-body option"},
+                _recommendation_item("breathable_top", "main_clothing", "a light, breathable top"),
+                _recommendation_item("lightweight_trousers", "lower_body", "lightweight trousers or another comfortable lower-body option"),
             ],
-        )
+        ), True)
 
     # Cold weather and warm clothing preference.
     if temperature <= 10 and prefers_warm:
-        return _clothing_result(
+        return finish(_clothing_result(
             "Warm clothing recommended",
             "The temperature is low, so warm clothing will help you stay comfortable.",
             f"{temperature}°C is cold, and your profile includes warm clothing.",
             [
-                {"category": "outerwear", "label": "a warm jacket"},
-                {"category": "layers", "label": "a warm mid-layer"},
-                {"category": "lower_body", "label": "comfortable trousers or another preferred lower-body option"},
-                {"category": "footwear", "label": "closed shoes"},
+                _recommendation_item("warm_jacket", "outerwear", "a warm jacket"),
+                _recommendation_item("warm_sweater", "layers", "a warm mid-layer"),
+                _recommendation_item("comfortable_trousers", "lower_body", "comfortable trousers or another preferred lower-body option"),
+                _recommendation_item("closed_shoes", "footwear", "closed shoes"),
             ],
-        )
+        ), True)
 
     # Warm weather and light clothing preference.
     if temperature >= 24 and prefers_light:
-        return _clothing_result(
+        return finish(_clothing_result(
             "Light clothing recommended",
             "The weather is warm, so light clothing is more comfortable.",
             f"{temperature}°C is warm, and your profile includes light clothing.",
             [
-                {"category": "main_clothing", "label": "a lightweight top"},
-                {"category": "lower_body", "label": "lightweight trousers or another comfortable lower-body option"},
+                _recommendation_item("lightweight_top", "main_clothing", "a lightweight top"),
+                _recommendation_item("lightweight_trousers", "lower_body", "lightweight trousers or another comfortable lower-body option"),
             ],
-        )
+        ), True)
 
     # General temperature-based recommendation.
     if temperature <= 0:
-        return _clothing_result(
+        return finish(_clothing_result(
             "Heavy coat and layers",
             "Very cold weather requires strong protection from the cold.",
             f"{temperature}°C is very cold, so heavy layers are recommended.",
             [
-                {"category": "outerwear", "label": "a heavy coat"},
-                {"category": "layers", "label": "warm layers"},
-                {"category": "lower_body", "label": "comfortable trousers or another preferred lower-body option"},
-                {"category": "footwear", "label": "closed shoes"},
+                _recommendation_item("heavy_coat", "outerwear", "a heavy coat"),
+                _recommendation_item("thermal_layers", "layers", "warm layers"),
+                _recommendation_item("comfortable_trousers", "lower_body", "comfortable trousers or another preferred lower-body option"),
+                _recommendation_item("closed_shoes", "footwear", "closed shoes"),
             ],
-        )
+        ))
 
     if temperature <= 10:
-        return _clothing_result(
+        return finish(_clothing_result(
             "Warm jacket",
             "A warm jacket is recommended for low temperatures.",
             f"{temperature}°C is cold enough to need a warm jacket.",
             [
-                {"category": "outerwear", "label": "a warm jacket"},
-                {"category": "lower_body", "label": "comfortable trousers or another preferred lower-body option"},
-                {"category": "footwear", "label": "closed shoes"},
+                _recommendation_item("warm_jacket", "outerwear", "a warm jacket"),
+                _recommendation_item("comfortable_trousers", "lower_body", "comfortable trousers or another preferred lower-body option"),
+                _recommendation_item("closed_shoes", "footwear", "closed shoes"),
             ],
-        )
+        ))
 
     if temperature <= 20:
-        return _clothing_result(
+        return finish(_clothing_result(
             "Light layers",
             "A light layer should feel comfortable in these mild conditions.",
             f"{temperature}°C feels mild and comfortable.",
             [
-                {"category": "outerwear", "label": "a light jacket or cardigan"},
-                {"category": "lower_body", "label": "comfortable trousers or another preferred lower-body option"},
-                {"category": "footwear", "label": "comfortable everyday footwear"},
+                _recommendation_item("light_jacket", "outerwear", "a light jacket or cardigan"),
+                _recommendation_item("comfortable_trousers", "lower_body", "comfortable trousers or another preferred lower-body option"),
+                _recommendation_item("everyday_footwear", "footwear", "comfortable everyday footwear"),
             ],
-        )
+        ))
 
     if temperature <= 28:
-        return _clothing_result(
+        return finish(_clothing_result(
             "T-shirt or light outfit",
             "The temperature is warm, so lighter clothing should be comfortable.",
             f"{temperature}°C is warm, so light clothing is suitable.",
             [
-                {"category": "main_clothing", "label": "a T-shirt or other light top"},
-                {"category": "lower_body", "label": "comfortable trousers or another preferred lower-body option"},
-                {"category": "footwear", "label": "comfortable everyday footwear"},
+                _recommendation_item("t_shirt", "main_clothing", "a T-shirt or other light top"),
+                _recommendation_item("comfortable_trousers", "lower_body", "comfortable trousers or another preferred lower-body option"),
+                _recommendation_item("everyday_footwear", "footwear", "comfortable everyday footwear"),
             ],
-        )
+        ))
 
-    return _clothing_result(
+    return finish(_clothing_result(
         "Light breathable clothing",
         "Hot weather can feel uncomfortable, so breathable clothing is recommended.",
         f"{temperature}°C is hot, so breathable clothing helps reduce heat discomfort.",
         [
-            {"category": "main_clothing", "label": "a breathable, lightweight top"},
-            {"category": "lower_body", "label": "lightweight trousers or another comfortable lower-body option"},
-            {"category": "footwear", "label": "comfortable everyday footwear"},
+            _recommendation_item("breathable_top", "main_clothing", "a breathable, lightweight top"),
+            _recommendation_item("lightweight_trousers", "lower_body", "lightweight trousers or another comfortable lower-body option"),
+            _recommendation_item("everyday_footwear", "footwear", "comfortable everyday footwear"),
         ],
-    )
+    ))
 
 
 # Create rain preparation recommendation.
@@ -397,7 +449,13 @@ def get_rain_advice(
     precipitation_probability=None,
     is_forecast=False,
     rain_amount=None,
+    include_profile_metadata=False,
 ):
+    def finish(result, profile_influenced=False):
+        return _with_profile_metadata(
+            result, profile_influenced, include_profile_metadata
+        )
+
     rainy = is_rainy_condition(condition)
 
     prefers_waterproof = has_preference(clothing_preferences, "Waterproof")
@@ -407,6 +465,46 @@ def get_rain_advice(
 
     # Forecast probability is optional so existing current-weather callers keep their original decisions.
     if is_forecast or precipitation_probability is not None or rain_amount is not None:
+        condition_text = str(condition or "").casefold()
+        rain_specific_condition = is_forecast_rain_condition(condition_text)
+        probability_scope = "the available three-hour forecast intervals"
+        positive_rain_amount = is_valid_rain_amount(rain_amount) and rain_amount > 0
+        snow_condition = any(word in condition_text for word in ("snow", "sleet", "hail"))
+
+        if not rain_specific_condition and not positive_rain_amount and (
+            snow_condition or (is_valid_precipitation_probability(precipitation_probability) and precipitation_probability > 0)
+        ):
+            if is_valid_precipitation_probability(precipitation_probability):
+                probability_detail = (
+                    f" The highest reported precipitation chance across {probability_scope} is "
+                    f"{precipitation_probability:g}%, but this does not specifically identify rain."
+                )
+            else:
+                probability_detail = " Rain-specific probability is unavailable."
+            protection = ""
+            profile_influenced = False
+            if snow_condition and snow_sensitive:
+                protection = " Your saved snow sensitivity suggests a covered route or suitable weather protection may feel more comfortable."
+                profile_influenced = True
+            elif snow_condition and prefers_waterproof:
+                protection = " Your waterproof-clothing preference may make a protective layer practical for snow."
+                profile_influenced = True
+            if snow_condition:
+                base_detail = f"The forecast lists {condition_text}, which does not confirm rainfall."
+            else:
+                base_detail = "The forecast"
+            if not snow_condition and is_valid_precipitation_probability(precipitation_probability):
+                base_detail = (
+                    f"The highest reported precipitation chance across {probability_scope} is "
+                    f"{precipitation_probability:g}%, but the forecast does not specifically identify rain."
+                )
+                probability_detail = ""
+            return finish({
+                "title": "Rain-specific information unavailable",
+                "detail": base_detail + probability_detail + protection,
+                "reason": "General precipitation probability or snow conditions do not establish rainfall.",
+            }, profile_influenced)
+
         forecast_state = classify_forecast_rain(
             condition,
             precipitation_probability,
@@ -415,132 +513,213 @@ def get_rain_advice(
 
         # Conflicting provider fields should be reported without turning them into confident advice.
         if forecast_state == "conflicting":
-            return {
+            return finish({
                 "title": "Rain forecast information conflicts",
                 "detail": (
-                    "The forecast lists wet weather or rain but also gives a 0% chance. "
+                    "The forecast condition describes wet weather but the probability field is 0%. "
                     "Those details do not agree, so check the forecast again closer to the time."
                 ),
-                "reason": "The selected forecast condition or rain amount disagrees with its zero probability."
-            }
+                "reason": "The selected forecast condition or rain amount disagrees with its zero precipitation probability."
+            })
 
         if (
             forecast_state == "unlikely"
             and is_valid_precipitation_probability(precipitation_probability)
             and precipitation_probability == 0
         ):
-            return {
+            return finish({
                 "title": "No rain indicated",
-                "detail": "Rain looks unlikely with a 0% forecast chance, though forecasts can change.",
+                "detail": (
+                    "The highest reported precipitation chance across the available three-hour forecast "
+                    "intervals is 0%, so rain is not indicated there; forecasts can change."
+                ),
                 "reason": "The selected forecast record reports zero precipitation probability."
-            }
+            })
 
         if forecast_state == "unlikely":
-            return {
+            return finish({
                 "title": "Low rain likelihood",
                 "detail": (
-                    f"Rain looks unlikely with a {precipitation_probability:g}% forecast chance, "
-                    "though conditions can change."
+                    f"The highest reported precipitation chance across the available three-hour forecast "
+                    f"intervals is {precipitation_probability:g}%; rain looks unlikely, though forecasts can change."
                 ),
                 "reason": "The selected forecast reports a probability below the existing 40% concern threshold."
-            }
+            })
 
         if forecast_state == "unavailable":
-            return {
+            return finish({
                 "title": "Rain information unavailable",
-                "detail": "This forecast does not include enough rain information for tailored precautions.",
-                "reason": "No wet condition, positive rain amount, or significant valid probability is available."
-            }
+                "detail": "This forecast does not include rain-specific evidence, such as a rain condition or a measured rain amount.",
+                "reason": "No rain-specific condition or positive rain amount is available; precipitation probability does not identify the type."
+            })
 
         if prefers_waterproof:
-            return {
+            return finish(_with_recommendation_items({
                 "title": "Waterproof protection may help",
                 "detail": (
                     "Given your waterproof-clothing preference, a waterproof layer may be a practical option."
                 ),
                 "reason": "Forecast rain risk is combined with the saved waterproof clothing preference."
-            }
+            }, [_recommendation_item("waterproof_outerwear", "outerwear", "a waterproof jacket or coat")]), True)
 
         if rain_sensitive or ("snow" in str(condition or "").lower() and snow_sensitive):
-            return {
+            return finish(_with_recommendation_items({
                 "title": "Wet-weather sensitivity noted",
                 "detail": (
                     "Given your saved weather sensitivity, a covered route or waterproof layer "
                     "may feel more comfortable if wet weather develops."
                 ),
                 "reason": "The selected forecast indicates wet weather and the profile records a matching sensitivity."
-            }
+            }, [_recommendation_item("waterproof_outerwear", "outerwear", "a waterproof jacket or coat")]), True)
 
         if rain_focus_enabled:
-            return {
+            return finish(_with_recommendation_items({
                 "title": "Rain focus active",
                 "detail": "With Rain Alerts in your saved preferences, carrying an umbrella may be useful.",
                 "reason": "Forecast rain risk is combined with the saved Rain Alerts preference."
-            }
+            }, [_recommendation_item("umbrella", "accessory", "an umbrella")]), True)
 
-        return {
+        return finish(_with_recommendation_items({
             "title": "Rain precaution",
             "detail": "Bringing an umbrella may be useful.",
             "reason": "The selected forecast indicates wet weather."
-        }
+        }, [_recommendation_item("umbrella", "accessory", "an umbrella")]))
 
-    if rainy and prefers_waterproof:
-        return {
+    condition_text = str(condition or "").casefold()
+    rain_condition = is_forecast_rain_condition(condition_text)
+    snow_condition = any(word in condition_text for word in ("snow", "sleet", "hail"))
+    if snow_condition and not rain_condition:
+        protection = ""
+        profile_influenced = False
+        if snow_sensitive:
+            protection = " Your saved snow sensitivity suggests a covered route or suitable weather protection may feel more comfortable."
+            profile_influenced = True
+        elif prefers_waterproof:
+            protection = " Your waterproof-clothing preference may make a protective layer practical."
+            profile_influenced = True
+        return finish({
+            "title": "Rain-specific information unavailable",
+            "detail": f"Current conditions show {condition_text}, not confirmed rainfall. An umbrella recommendation is not supported by this observation.{protection}",
+            "reason": "A snow condition does not confirm rainfall.",
+        }, profile_influenced)
+
+    if rain_condition and prefers_waterproof:
+        return finish(_with_recommendation_items({
             "title": "Use waterproof protection",
             "detail": "Rainy or wet weather is detected, and your profile includes waterproof clothing.",
             "reason": "Rain is detected and your saved clothing preference includes waterproof protection."
-        }
+        }, [_recommendation_item("waterproof_outerwear", "outerwear", "a waterproof jacket or coat")]), True)
 
     condition_text = str(condition or "").lower()
-    rain_condition = any(
-        word in condition_text
-        for word in ["rain", "drizzle", "thunderstorm", "shower"]
-    )
-    snow_condition = "snow" in condition_text
 
     if (rain_condition and rain_sensitive) or (snow_condition and snow_sensitive):
-        return {
+        return finish(_with_recommendation_items({
             "title": "Plan for wet weather",
             "detail": "Your weather sensitivity is saved, so Clima highlights waterproof clothing or a covered route.",
             "reason": "The current forecast includes wet weather and your profile includes a matching sensitivity."
-        }
+        }, [_recommendation_item("waterproof_outerwear", "outerwear", "a waterproof jacket or coat")]), True)
 
     if rainy and rain_focus_enabled:
-        return {
+        return finish(_with_recommendation_items({
             "title": "Umbrella recommended",
             "detail": "Rain is detected, and Rain Alerts are enabled in your saved weather preferences.",
             "reason": "Rain is part of your saved weather focus, so Clima highlights rain preparation."
-        }
+        }, [_recommendation_item("umbrella", "accessory", "an umbrella")]), True)
 
     if rainy:
-        return {
+        return finish(_with_recommendation_items({
             "title": "Umbrella recommended",
-            "detail": "Rainy or wet conditions are possible, so carrying an umbrella is a good idea.",
-            "reason": "The current weather condition suggests rain or wet weather."
-        }
+            "detail": "Rain is being observed now, so carrying an umbrella may help for immediate plans.",
+            "reason": "The current weather observation reports rain or wet weather."
+        }, [_recommendation_item("umbrella", "accessory", "an umbrella")]))
 
-    return {
+    return finish({
         "title": "Umbrella not needed now",
         "detail": "Current conditions do not strongly indicate rain.",
         "reason": "No strong indication of rain is detected at the moment."
-    }
+    })
+
+
+def combine_current_rain_with_forecast(
+    forecast_advice,
+    current_condition,
+    clothing_preferences,
+    weather_focus,
+    weather_sensitivities,
+    forecast_state,
+    forecast_probability=None,
+):
+    """Keep immediate rain guidance and same-day forecast evidence distinct in one result."""
+    if (
+        not isinstance(forecast_advice, dict)
+        or not is_rainy_condition(current_condition)
+        or forecast_state not in {"unlikely", "unavailable"}
+    ):
+        return forecast_advice
+
+    current_advice = get_rain_advice(
+        current_condition,
+        clothing_preferences,
+        weather_focus,
+        weather_sensitivities,
+        include_profile_metadata="profileReason" in forecast_advice,
+    )
+    if forecast_state == "unavailable":
+        title = "Rain observed now; forecast unavailable"
+        forecast_detail = "Same-day forecast information is unavailable."
+    elif is_valid_precipitation_probability(forecast_probability) and forecast_probability == 0:
+        title = "Rain observed now; no rain indicated in the forecast"
+        forecast_detail = forecast_advice.get("detail", "No rain is indicated in the available forecast intervals.")
+    else:
+        title = "Rain observed now; lower rain chance in the forecast"
+        forecast_detail = forecast_advice.get("detail", "The same-day forecast indicates a lower rain likelihood.")
+
+    result = dict(current_advice)
+    current_detail = current_advice.get("detail", "Rain is being observed now.")
+    result.update({
+        "title": title,
+        "detail": f"{current_detail} {forecast_detail}".strip(),
+        "reason": "Current observations report rain, while the selected local-day forecast provides different or incomplete evidence.",
+    })
+    return result
 
 
 # Check whether the user's profile suggests outdoor movement.
-def has_outdoor_profile(activities, main_activity):
+def _outdoor_profile_context(activities, main_activity):
+    context = []
+    for category, label in (
+        ("Outdoor Worker", "your Outdoor Worker lifestyle"),
+        ("Construction Worker", "your Construction Worker lifestyle"),
+        ("Athlete", "your Athlete lifestyle"),
+        ("Traveler", "your Traveler lifestyle"),
+        ("Student", "your Student lifestyle"),
+    ):
+        if has_preference(activities, category):
+            context.append(label)
+
     main_activity = str(main_activity or "").lower()
+    for value, label in (
+        ("walking", "walking as your main daily activity"),
+        ("sport", "sport as your main daily activity"),
+        ("travel", "travel as your main daily activity"),
+    ):
+        if value in main_activity:
+            context.append(label)
+    return context
 
-    return (
-        has_preference(activities, "Outdoor Worker")
-        or has_preference(activities, "Construction Worker")
-        or has_preference(activities, "Athlete")
-        or has_preference(activities, "Traveler")
-        or has_preference(activities, "Student")
-        or "walking" in main_activity
-        or "sport" in main_activity
-        or "travel" in main_activity
-    )
 
+def _outdoor_profile_reason(context):
+    if not context:
+        return "No selected lifestyle category or main daily activity contributes to this outdoor context; guidance is based on the weather."
+    if len(context) == 1:
+        selected_context = context[0]
+    else:
+        selected_context = f"{', '.join(context[:-1])}, and {context[-1]}"
+    return f"Clima considers {selected_context} when framing outdoor guidance."
+
+
+def has_outdoor_profile(activities, main_activity):
+    return bool(_outdoor_profile_context(activities, main_activity))
 
 # Create outdoor activity recommendation.
 def get_outdoor_advice(
@@ -555,7 +734,9 @@ def get_outdoor_advice(
     forecast_rain_probability=None,
 ):
     rainy = is_rainy_condition(condition)
-    outdoor_profile = has_outdoor_profile(activities, main_activity)
+    profile_context = _outdoor_profile_context(activities, main_activity)
+    outdoor_profile = bool(profile_context)
+    profile_reason = _outdoor_profile_reason(profile_context)
     issues = measurement_issues or {}
 
     missing = {}
@@ -570,10 +751,7 @@ def get_outdoor_advice(
 
     if forecast_rain_state in {"conflicting", "indicated"} and missing:
         unavailable = _unavailable_advice("Outdoor", missing)
-        unavailable["profileReason"] = (
-            "Saved activity preferences were retained, but the available measurements "
-            "were not sufficient to assess general outdoor conditions."
-        )
+        unavailable["profileReason"] = f"{profile_reason} Available measurements were not sufficient to assess outdoor conditions."
         return unavailable
 
     if forecast_rain_state == "conflicting":
@@ -581,7 +759,7 @@ def get_outdoor_advice(
             "title": "Check the forecast before outdoor plans",
             "detail": "The forecast gives conflicting precipitation details, so check updated conditions before planning outdoor time.",
             "reason": "The selected local-day forecast contains precipitation fields that do not agree.",
-            "profileReason": "Your saved activity profile is considered, but conflicting forecast evidence limits the advice."
+            "profileReason": f"{profile_reason} Conflicting forecast evidence limits the advice."
         }
 
     if forecast_rain_state == "indicated":
@@ -589,11 +767,7 @@ def get_outdoor_advice(
             "title": "Plan outdoor time carefully",
             "detail": "The selected local-day forecast indicates precipitation, so a covered route or flexible outdoor plans may help.",
             "reason": "The same local-day forecast evidence used for rain preparation also indicates precipitation.",
-            "profileReason": (
-                "Your outdoor profile makes the forecast relevant to daily plans."
-                if outdoor_profile
-                else "Forecast precipitation is considered for general outdoor movement."
-            )
+            "profileReason": profile_reason
         }
 
     if forecast_rain_state == "unlikely" and rainy:
@@ -609,7 +783,7 @@ def get_outdoor_advice(
                 "Consider current conditions for immediate plans."
             ),
             "reason": "The current observation and the selected local-day forecast describe different time evidence.",
-            "profileReason": "Your outdoor profile is considered alongside the current observation and forecast."
+            "profileReason": profile_reason
         }
 
     if rainy:
@@ -623,11 +797,7 @@ def get_outdoor_advice(
             "title": "Precipitation observed now",
             "detail": current_detail,
             "reason": "The current observation reports precipitation; forecast evidence is described separately when available.",
-            "profileReason": (
-                "Your profile includes outdoor activity, so Clima considers the current precipitation."
-                if outdoor_profile
-                else "Your profile is considered together with the current precipitation condition."
-            )
+            "profileReason": profile_reason
         }
 
     if wind_speed is not None and wind_speed >= 10:
@@ -635,11 +805,7 @@ def get_outdoor_advice(
             "title": "Be careful outdoors",
             "detail": "Wind speed is high, so outdoor activities may feel uncomfortable.",
             "reason": f"{wind_speed} m/s wind may affect outdoor comfort.",
-            "profileReason": (
-                "Your outdoor profile makes wind conditions more important."
-                if outdoor_profile
-                else "Wind is considered because it affects daily movement."
-            )
+            "profileReason": profile_reason
         }
 
     if temperature is not None and humidity is not None and temperature >= 28 and humidity >= 75:
@@ -647,19 +813,12 @@ def get_outdoor_advice(
             "title": "Keep activities light",
             "detail": "Warm and humid weather can make outdoor activity tiring.",
             "reason": "High temperature and humidity can increase discomfort.",
-            "profileReason": (
-                "Your outdoor profile makes heat and humidity more important."
-                if outdoor_profile
-                else "Clima considers heat and humidity for general comfort."
-            )
+            "profileReason": profile_reason
         }
 
     if missing:
         unavailable = _unavailable_advice("Outdoor", missing)
-        unavailable["profileReason"] = (
-            "Saved activity preferences were retained, but the available measurements "
-            "were not sufficient to assess general outdoor conditions."
-        )
+        unavailable["profileReason"] = f"{profile_reason} Available measurements were not sufficient to assess outdoor conditions."
         return unavailable
 
     if forecast_rain_state == "unavailable":
@@ -670,22 +829,22 @@ def get_outdoor_advice(
                 "Current observations alone do not describe the rest of the day."
             ),
             "reason": "No complete same-day precipitation evidence was available for outdoor planning.",
-            "profileReason": "Saved activity preferences were retained, but the forecast could not support a full-day assessment."
+            "profileReason": f"{profile_reason} The forecast could not support a full-day assessment."
         }
 
     if outdoor_profile:
         return {
             "title": "Good for outdoor plans",
-            "detail": "The weather looks suitable for your activity profile.",
+            "detail": "The weather looks suitable for outdoor plans.",
             "reason": "No strong rain, wind, or heat issue is detected.",
-            "profileReason": "Your saved profile includes outdoor activities or walking."
+            "profileReason": profile_reason
         }
 
     return {
         "title": "Normal daily conditions",
         "detail": "No major weather issue is detected for general daily movement.",
         "reason": "The current conditions look acceptable for normal movement.",
-        "profileReason": "Clima uses your profile activity together with the current weather."
+        "profileReason": profile_reason
     }
 
 
@@ -887,7 +1046,7 @@ def build_explanation(
         weather_summary = " ".join(facts) or "No valid current weather measurements were returned."
 
     base = (
-        f"Clima checked your saved profile and the current weather. {weather_summary} "
+        f"Clima checked the current weather and available saved preferences. {weather_summary} "
         f"The clothing advice is '{clothing['title']}', rain preparation is "
         f"'{rain['title']}', and outdoor guidance is '{outdoor['title']}'."
     )
@@ -902,12 +1061,12 @@ def build_explanation(
     if humidity is not None and wind_speed is not None:
         detail = (
             "The decision also considers humidity, wind speed, saved clothing "
-            "preferences, activity profile, and weather sensitivities."
+            "preferences, and weather sensitivities."
         )
     else:
         detail = (
             "The decision uses available measurements together with saved clothing "
-            "preferences, activity profile, and weather sensitivities."
+            "preferences and weather sensitivities."
         )
     return f"{base} {detail}"
 
@@ -962,7 +1121,7 @@ def generate_recommendations(payload):
         "windSpeed": wind_issue,
         "condition": condition_issue,
     }
-    main_activity = user.get("activity", "Walking")
+    main_activity = user.get("activity", "")
 
     clothing = get_clothing_advice(
         temperature,
@@ -995,7 +1154,7 @@ def generate_recommendations(payload):
             today_forecast, "precipitationProbability", 0, 100
         )
         forecast_rain_amount, _ = _read_measurement(today_forecast, "rainAmount", 0)
-        forecast_rain_state = classify_forecast_rain(
+        forecast_rain_state = classify_forecast_precipitation(
             forecast_condition,
             forecast_probability,
             forecast_rain_amount,
@@ -1009,6 +1168,19 @@ def generate_recommendations(payload):
             is_forecast=True,
             rain_amount=forecast_rain_amount,
         )
+        rain = combine_current_rain_with_forecast(
+            rain,
+            condition,
+            clothing_style,
+            weather_focus,
+            weather_sensitivities,
+            forecast_rain_state,
+            forecast_probability,
+        )
+        if today_forecast.get("coverage") == "partial" and forecast_rain_state != "unavailable":
+            rain["detail"] = (
+                f"{rain['detail']} This reflects the available three-hour forecast intervals and may not cover the full local day."
+            )
     elif condition is not None and is_rainy_condition(condition):
         # Current rain supports immediate advice, but it does not replace a missing forecast.
         rain = get_rain_advice(
@@ -1043,6 +1215,14 @@ def generate_recommendations(payload):
         forecast_rain_state=forecast_rain_state,
         forecast_rain_probability=forecast_probability,
     )
+    if (
+        isinstance(today_forecast, dict)
+        and today_forecast.get("coverage") == "partial"
+        and forecast_rain_state != "unavailable"
+    ):
+        outdoor["detail"] = (
+            f"{outdoor['detail']} The available three-hour forecast intervals may not cover the full local day."
+        )
 
     focus = get_weather_focus_advice(
         temperature,

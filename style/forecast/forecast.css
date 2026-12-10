@@ -399,6 +399,14 @@
     font-weight: 500;
 }
 
+.upcoming-day-coverage {
+    max-width: 100%;
+    color: #78869a !important;
+    font-size: 10px !important;
+    line-height: 1.25;
+    overflow-wrap: anywhere;
+}
+
 .upcoming-day-range {
     display: grid;
     gap: 3px;

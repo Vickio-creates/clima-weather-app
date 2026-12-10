@@ -34,7 +34,7 @@
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@100..900&display=swap" rel="stylesheet" />
 </head>
 
-<body class="clima-app-page" data-require-auth="true">
+<body class="clima-app-page" data-require-auth="true" data-require-location="true">
     <div class="app-shell assistant-shell">
 
         <!-- 1. LEFT SIDEBAR NAVIGATION -->
@@ -196,6 +196,25 @@
             </footer>
         </main>
 
+        <dialog
+            class="assistant-confirm-dialog"
+            id="assistant-clear-dialog"
+            aria-modal="true"
+            aria-labelledby="assistant-clear-dialog-title"
+            aria-describedby="assistant-clear-dialog-description"
+        >
+            <div class="assistant-confirm-icon" aria-hidden="true">
+                <i data-lucide="trash-2"></i>
+            </div>
+            <h2 id="assistant-clear-dialog-title">Clear conversation?</h2>
+            <p id="assistant-clear-dialog-description">Are you sure you want to delete your Weather Assistant conversation history? This action cannot be undone.</p>
+            <p class="assistant-confirm-error" id="assistant-clear-dialog-error" role="status" hidden></p>
+            <div class="assistant-confirm-actions">
+                <button type="button" class="assistant-confirm-cancel" id="assistant-clear-cancel">Cancel</button>
+                <button type="button" class="assistant-confirm-destructive" id="assistant-clear-confirm">Clear conversation</button>
+            </div>
+        </dialog>
+
         <!-- 3. RIGHT WEATHER PANEL -->
         <aside class="assistant-weather-panel" aria-label="Weather details">
             <!-- The selected location stays first so the context is clear for every weather value below. -->
@@ -246,7 +265,7 @@
                     <div class="weather-metric-row">
                         <span class="metric-label">
                             <i data-lucide="thermometer" aria-hidden="true"></i>
-                            Today's High / Low
+                            <span id="weather-panel-high-low-label">Daily forecast range</span>
                         </span>
                         <strong class="metric-value" id="weather-panel-high-low">--°C / --°C</strong>
                     </div>

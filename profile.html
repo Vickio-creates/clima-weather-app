@@ -20,6 +20,7 @@
 
     <script src="https://unpkg.com/lucide@latest" defer></script>
     <script src="scripts/auth.js" defer></script>
+    <script src="scripts/location-context.js" defer></script>
     <script src="scripts/clima-pages.js" defer></script>
     <script src="scripts/profile.js" defer></script>
 
@@ -143,12 +144,12 @@
 
                                     <div class="info-item">
                                         <span class="info-label">Location</span>
-                                        <span class="info-value" data-user-location>Klaipėda, Lithuania</span>
+                                        <span class="info-value" data-user-location>No primary location set</span>
                                     </div>
 
                                     <div class="info-item">
-                                        <span class="info-label">Timezone</span>
-                                        <span class="info-value" data-user-timezone>Europe/Vilnius (GMT+3)</span>
+                                        <span class="info-label">Device time zone</span>
+                                        <span class="info-value" data-user-timezone>Device time zone unavailable</span>
                                     </div>
                                 </div>
                             </article>
@@ -158,8 +159,7 @@
                                     <div>
                                         <h2>About you</h2>
                                         <p>
-                                            Tell us more about your lifestyle so Clima can give you better
-                                            recommendations.
+                                            Your bio and personal tags describe you on your profile. Lifestyle and weather preferences are managed separately.
                                         </p>
                                     </div>
 
@@ -192,8 +192,13 @@
 
                                 <div class="summary-list">
                                     <div class="summary-item">
-                                        <span>Main activity</span>
-                                        <strong data-user-activity>Walking</strong>
+                                        <span>Lifestyle</span>
+                                        <strong data-user-lifestyle>Not selected</strong>
+                                    </div>
+
+                                    <div class="summary-item">
+                                        <span>Main daily activity</span>
+                                        <strong data-user-activity>Not selected</strong>
                                     </div>
 
                                     <div class="summary-item">
@@ -203,7 +208,7 @@
 
                                     <div class="summary-item">
                                         <span>Recommendation style</span>
-                                        <strong>Lifestyle-based</strong>
+                                        <strong>Weather and saved preferences</strong>
                                     </div>
 
                                     <div class="summary-item">
@@ -223,14 +228,14 @@
                             <article class="profile-card about-card">
                                 <div class="profile-card-header">
                                     <div>
-                                        <h2>Lifestyle &amp; Activities</h2>
-                                        <p>Select your daily activities to get better recommendations.</p>
+                                        <h2>Lifestyle</h2>
+                                        <p>Select the lifestyle or role Clima should consider when explaining outdoor guidance.</p>
                                     </div>
                                 </div>
 
-                                <div class="profile-pill-list" aria-label="Lifestyle and activities"
+                                <div class="profile-pill-list" aria-label="Lifestyle categories"
                                     data-preference-group="activities">
-                                    <button type="button" class="profile-pill active">Student</button>
+                                    <button type="button" class="profile-pill">Student</button>
                                     <button type="button" class="profile-pill">Office Worker</button>
                                     <button type="button" class="profile-pill">Outdoor Worker</button>
                                     <button type="button" class="profile-pill">Athlete</button>
@@ -275,8 +280,8 @@
                                 <div class="profile-pill-list" aria-label="Clothing preferences"
                                     data-preference-group="clothing">
                                     <button type="button" class="profile-pill">Light Clothing</button>
-                                    <button type="button" class="profile-pill active">Warm Clothing</button>
-                                    <button type="button" class="profile-pill active">Waterproof</button>
+                                    <button type="button" class="profile-pill">Warm Clothing</button>
+                                    <button type="button" class="profile-pill">Waterproof</button>
                                     <button type="button" class="profile-pill">Casual</button>
                                     <button type="button" class="profile-pill">Formal</button>
                                 </div>
@@ -293,8 +298,8 @@
                                 <div class="profile-pill-list" aria-label="Assistant preferences"
                                     data-preference-group="assistant">
                                     <button type="button" class="profile-pill">Concise Responses</button>
-                                    <button type="button" class="profile-pill active">Detailed Responses</button>
-                                    <button type="button" class="profile-pill active">Friendly Tone</button>
+                                    <button type="button" class="profile-pill">Detailed Responses</button>
+                                    <button type="button" class="profile-pill">Friendly Tone</button>
                                     <button type="button" class="profile-pill">Formal Tone</button>
                                 </div>
                             </article>
@@ -305,7 +310,7 @@
                                 <div class="profile-card-header">
                                     <div>
                                         <h2>Location</h2>
-                                        <strong data-user-location>Klaipėda, Lithuania</strong>
+                                        <strong data-user-location>No primary location set</strong>
                                     </div>
                                 </div>
 
@@ -325,8 +330,8 @@
 
                                 <div class="summary-list">
                                     <div class="summary-item">
-                                        <span>Activities</span>
-                                        <strong data-summary-activities>Student</strong>
+                                        <span>Lifestyle</span>
+                                        <strong data-summary-lifestyle>Not selected</strong>
                                     </div>
 
                                     <div class="summary-item">
@@ -336,12 +341,12 @@
 
                                     <div class="summary-item">
                                         <span>Clothing style</span>
-                                        <strong data-summary-clothing>Warm, Waterproof</strong>
+                                        <strong data-summary-clothing>None selected</strong>
                                     </div>
 
                                     <div class="summary-item">
                                         <span>Assistant tone</span>
-                                        <strong data-summary-assistant>Friendly, Detailed</strong>
+                                        <strong data-summary-assistant>None selected</strong>
                                     </div>
                                 </div>
                             </article>
@@ -350,7 +355,7 @@
                                 <div class="profile-card-header">
                                     <div>
                                         <h2>Save preferences</h2>
-                                        <p>Apply your selected choices to personalize Clima recommendations.</p>
+                                        <p>Lifestyle and weather preferences inform supported guidance; assistant preferences control response style.</p>
                                     </div>
                                 </div>
 
@@ -513,7 +518,7 @@
                         <article class="profile-card notification-card quiet-hours-card">
                             <header class="notification-card-header">
                                 <h2>Quiet hours</h2>
-                                <p>Choose when you don’t want to receive non-critical notifications.</p>
+                                <p>Choose the quiet-hours window you prefer for future notification features.</p>
                             </header>
 
                             <div class="quiet-hours-picker">
@@ -535,37 +540,38 @@
                                     </select>
                                 </label>
                             </div>
-                            <p class="quiet-hours-note">Quiet hours are saved as a preference; notification delivery is not configured yet.</p>
+                            <p class="quiet-hours-note">Notification preferences, including quiet hours, are saved. Email and push delivery are not currently configured.</p>
                         </article>
                         <p class="notification-save-status" data-notification-save-status role="status" aria-live="polite"></p>
                     </div>
                     <aside class="profile-insights" aria-label="Weather overview">
                         <article class="profile-card insight-card current-weather-card">
                             <h2>Current Weather</h2>
+                            <p class="profile-weather-location" data-profile-weather-location>Saved primary location</p>
                             <div class="current-weather-summary">
-                                <i data-lucide="sun" aria-hidden="true"></i>
+                                <i data-lucide="circle-help" aria-hidden="true"></i>
                                 <div>
-                                    <strong>21°C</strong>
-                                    <p>Clear Sky / Sunny</p>
-                                    <span>Feels like 21°C</span>
+                                    <strong>--°C</strong>
+                                    <p>Weather unavailable</p>
+                                    <span>Feels like --°C</span>
                                 </div>
                             </div>
                             <dl class="weather-details-list">
-                                <div><dt><i data-lucide="droplets" aria-hidden="true"></i>Humidity</dt><dd>81%</dd></div>
-                                <div><dt><i data-lucide="wind" aria-hidden="true"></i>Wind</dt><dd>14 km/h</dd></div>
-                                <div><dt><i data-lucide="thermometer" aria-hidden="true"></i>Feels Like</dt><dd>21°C</dd></div>
-                                <div><dt><i data-lucide="sunrise" aria-hidden="true"></i>Sunrise</dt><dd>04:51</dd></div>
-                                <div><dt><i data-lucide="sunset" aria-hidden="true"></i>Sunset</dt><dd>22:00</dd></div>
+                                <div><dt><i data-lucide="droplets" aria-hidden="true"></i>Humidity</dt><dd>--</dd></div>
+                                <div><dt><i data-lucide="wind" aria-hidden="true"></i>Wind</dt><dd>--</dd></div>
+                                <div><dt><i data-lucide="thermometer" aria-hidden="true"></i>Feels Like</dt><dd>--°C</dd></div>
+                                <div><dt><i data-lucide="sunrise" aria-hidden="true"></i>Sunrise</dt><dd>--:--</dd></div>
+                                <div><dt><i data-lucide="sunset" aria-hidden="true"></i>Sunset</dt><dd>--:--</dd></div>
                             </dl>
                         </article>
 
                         <article class="profile-card insight-card today-glance-card">
                             <h2>Today at a glance</h2>
                             <div class="today-glance-list">
-                                <div><span>Morning</span><i data-lucide="sun" aria-hidden="true"></i><strong>18°C</strong></div>
-                                <div><span>Afternoon</span><i data-lucide="sun" aria-hidden="true"></i><strong>21°C</strong></div>
-                                <div><span>Evening</span><i data-lucide="sunset" aria-hidden="true"></i><strong>19°C</strong></div>
-                                <div><span>Night</span><i data-lucide="moon" aria-hidden="true"></i><strong>17°C</strong></div>
+                                <div><span>Morning</span><i data-lucide="circle-help" aria-hidden="true"></i><strong>—</strong></div>
+                                <div><span>Afternoon</span><i data-lucide="circle-help" aria-hidden="true"></i><strong>—</strong></div>
+                                <div><span>Evening</span><i data-lucide="circle-help" aria-hidden="true"></i><strong>—</strong></div>
+                                <div><span>Night</span><i data-lucide="circle-help" aria-hidden="true"></i><strong>—</strong></div>
                             </div>
                         </article>
 
@@ -574,7 +580,7 @@
                                 <span><i data-lucide="lightbulb" aria-hidden="true"></i></span>
                                 <h2>Tip</h2>
                             </div>
-                            <p>You can still receive critical weather alerts even during quiet hours.</p>
+                            <p>Clima-generated advisories are available in the app. Email and push delivery are not configured, and these advisories are not official emergency warnings.</p>
                         </article>
                     </aside>
                     </div>
@@ -679,30 +685,31 @@
                     <aside class="profile-insights" aria-label="Weather overview">
                         <article class="profile-card insight-card current-weather-card">
                             <h2>Current Weather</h2>
+                            <p class="profile-weather-location" data-profile-weather-location>Saved primary location</p>
                             <div class="current-weather-summary">
-                                <i data-lucide="sun" aria-hidden="true"></i>
+                                <i data-lucide="circle-help" aria-hidden="true"></i>
                                 <div>
-                                    <strong>21°C</strong>
-                                    <p>Clear Sky / Sunny</p>
-                                    <span>Feels like 21°C</span>
+                                    <strong>--°C</strong>
+                                    <p>Weather unavailable</p>
+                                    <span>Feels like --°C</span>
                                 </div>
                             </div>
                             <dl class="weather-details-list">
-                                <div><dt><i data-lucide="droplets" aria-hidden="true"></i>Humidity</dt><dd>81%</dd></div>
-                                <div><dt><i data-lucide="wind" aria-hidden="true"></i>Wind</dt><dd>14 km/h</dd></div>
-                                <div><dt><i data-lucide="thermometer" aria-hidden="true"></i>Feels Like</dt><dd>21°C</dd></div>
-                                <div><dt><i data-lucide="sunrise" aria-hidden="true"></i>Sunrise</dt><dd>04:51</dd></div>
-                                <div><dt><i data-lucide="sunset" aria-hidden="true"></i>Sunset</dt><dd>22:00</dd></div>
+                                <div><dt><i data-lucide="droplets" aria-hidden="true"></i>Humidity</dt><dd>--</dd></div>
+                                <div><dt><i data-lucide="wind" aria-hidden="true"></i>Wind</dt><dd>--</dd></div>
+                                <div><dt><i data-lucide="thermometer" aria-hidden="true"></i>Feels Like</dt><dd>--°C</dd></div>
+                                <div><dt><i data-lucide="sunrise" aria-hidden="true"></i>Sunrise</dt><dd>--:--</dd></div>
+                                <div><dt><i data-lucide="sunset" aria-hidden="true"></i>Sunset</dt><dd>--:--</dd></div>
                             </dl>
                         </article>
 
                         <article class="profile-card insight-card today-glance-card">
                             <h2>Today at a glance</h2>
                             <div class="today-glance-list">
-                                <div><span>Morning</span><i data-lucide="sun" aria-hidden="true"></i><strong>18°C</strong></div>
-                                <div><span>Afternoon</span><i data-lucide="sun" aria-hidden="true"></i><strong>21°C</strong></div>
-                                <div><span>Evening</span><i data-lucide="sunset" aria-hidden="true"></i><strong>19°C</strong></div>
-                                <div><span>Night</span><i data-lucide="moon" aria-hidden="true"></i><strong>17°C</strong></div>
+                                <div><span>Morning</span><i data-lucide="circle-help" aria-hidden="true"></i><strong>—</strong></div>
+                                <div><span>Afternoon</span><i data-lucide="circle-help" aria-hidden="true"></i><strong>—</strong></div>
+                                <div><span>Evening</span><i data-lucide="circle-help" aria-hidden="true"></i><strong>—</strong></div>
+                                <div><span>Night</span><i data-lucide="circle-help" aria-hidden="true"></i><strong>—</strong></div>
                             </div>
                         </article>
 

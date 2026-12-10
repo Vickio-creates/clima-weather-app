@@ -5,10 +5,21 @@ declare(strict_types=1);
 header('Content-Type: application/json; charset=utf-8');
 
 require_once __DIR__ . '/../helpers/response.php';
+climaApplyNoStoreHeaders();
 require_once __DIR__ . '/../helpers/user.php';
+require_once __DIR__ . '/../helpers/auth_security.php';
+require_once __DIR__ . '/../helpers/api_rate_limits.php';
+require_once __DIR__ . '/../helpers/recommendation_weather.php';
+require_once __DIR__ . '/../helpers/python_process.php';
 require_once __DIR__ . '/../config/dbconnection.php';
 
-const CLIMA_ALERT_REQUEST_MAX_BYTES = 8192;
+if (!defined('CLIMA_API_LIBRARY_MODE')) {
+    define('CLIMA_API_LIBRARY_MODE', true);
+}
+require_once __DIR__ . '/../../api.php';
+
+const CLIMA_ALERT_REQUEST_MAX_BYTES = 4096;
+const CLIMA_ALERT_PYTHON_INPUT_MAX_BYTES = 8192;
 const CLIMA_ALERT_PYTHON_BINARY = '/usr/bin/python3';
 const CLIMA_ALERT_PYTHON_TIMEOUT_SECONDS = 5;
 const CLIMA_ALERT_OUTPUT_MAX_BYTES = 65536;
@@ -25,113 +36,98 @@ final class ClimaAlertPythonException extends RuntimeException
 {
 }
 
-/**
- * Require a browser POST from this exact origin. The shared session cookie is
- * SameSite=Lax, and this check adds an explicit CSRF boundary for this endpoint.
- */
+/** Use the shared origin check so trusted TLS-terminating proxies are handled consistently. */
 function climaAlertHasValidRequestOrigin(array $server): bool
 {
-    $origin = $server['HTTP_ORIGIN'] ?? null;
-    $host = $server['HTTP_HOST'] ?? null;
-
-    if (!is_string($origin) || !is_string($host) || $origin === '' || $host === '') {
-        return false;
-    }
-
-    $https = isset($server['HTTPS']) && $server['HTTPS'] !== '' && $server['HTTPS'] !== 'off';
-    $expectedScheme = $https ? 'https' : 'http';
-    $originParts = parse_url($origin);
-    $requestParts = parse_url($expectedScheme . '://' . $host);
-
-    if (!is_array($originParts) || !is_array($requestParts)) {
-        return false;
-    }
-
-    // Origin values must contain only a scheme and authority, with no path or credentials.
-    if (
-        isset($originParts['user']) || isset($originParts['pass']) ||
-        isset($originParts['path']) || isset($originParts['query']) || isset($originParts['fragment']) ||
-        strtolower((string) ($originParts['scheme'] ?? '')) !== $expectedScheme
-    ) {
-        return false;
-    }
-
-    $originHost = strtolower((string) ($originParts['host'] ?? ''));
-    $requestHost = strtolower((string) ($requestParts['host'] ?? ''));
-    $defaultPort = $expectedScheme === 'https' ? 443 : 80;
-    $originPort = (int) ($originParts['port'] ?? $defaultPort);
-    $requestPort = (int) ($requestParts['port'] ?? $defaultPort);
-
-    if ($originHost === '' || $originHost !== $requestHost || $originPort !== $requestPort) {
-        return false;
-    }
-
-    if (array_key_exists('HTTP_SEC_FETCH_SITE', $server)) {
-        return $server['HTTP_SEC_FETCH_SITE'] === 'same-origin';
-    }
-
-    return true;
+    return climaAuthHasValidRequestOrigin($server);
 }
 
-/**
- * Decode only the small weather subset used by the rules. Missing measurements
- * remain missing so the evaluator can report an incomplete assessment.
- */
-function climaAlertValidateRequestJson(string $raw): array
+/** Validate a small location-only request and reuse the recommendation location contract. */
+function climaAlertDecodeLocationRequest(string $raw): array
 {
     if (strlen($raw) > CLIMA_ALERT_REQUEST_MAX_BYTES) {
         throw new ClimaAlertRequestException('The request body is too large.', 413);
     }
 
     try {
-        $decoded = json_decode($raw, false, 32, JSON_THROW_ON_ERROR);
-    } catch (JsonException) {
-        throw new ClimaAlertRequestException('The request body must contain valid JSON.', 400);
+        return climaRecommendationDecodeRequest($raw);
+    } catch (ClimaRecommendationRequestException $error) {
+        throw new ClimaAlertRequestException($error->getMessage(), $error->httpStatus);
+    }
+}
+
+/** Apply the endpoint boundary before reading profile data or accessing the weather pipeline. */
+function climaAlertValidateRequestMetadata(array $server): void
+{
+    if (($server['REQUEST_METHOD'] ?? '') !== 'POST') {
+        throw new ClimaAlertRequestException('Only POST requests are allowed.', 405);
+    }
+    if (!climaAlertHasValidRequestOrigin($server)) {
+        throw new ClimaAlertRequestException('The request origin could not be verified.', 403);
     }
 
-    if (!$decoded instanceof stdClass) {
-        throw new ClimaAlertRequestException('The request body must be a JSON object.', 400);
+    $contentType = strtolower(trim(explode(';', (string) ($server['CONTENT_TYPE'] ?? ''))[0]));
+    if ($contentType !== 'application/json') {
+        throw new ClimaAlertRequestException('Send the request as JSON.', 415);
     }
 
-    $request = get_object_vars($decoded);
-    if (array_diff(array_keys($request), ['weather']) || !array_key_exists('weather', $request)) {
-        throw new ClimaAlertRequestException('Send only a weather object for evaluation.', 422);
-    }
-
-    if (!$request['weather'] instanceof stdClass) {
-        throw new ClimaAlertRequestException('Weather measurements must be an object.', 422);
-    }
-
-    $weather = get_object_vars($request['weather']);
-    $allowedFields = ['temperature', 'windSpeed', 'condition', 'available'];
-    if (array_diff(array_keys($weather), $allowedFields)) {
-        throw new ClimaAlertRequestException('The weather object contains unsupported fields.', 422);
-    }
-
-    foreach (['temperature', 'windSpeed'] as $measurement) {
-        if (!array_key_exists($measurement, $weather) || $weather[$measurement] === null) {
-            continue;
+    $contentLength = $server['CONTENT_LENGTH'] ?? null;
+    if ($contentLength !== null && $contentLength !== '') {
+        if (!is_scalar($contentLength) || !ctype_digit((string) $contentLength)) {
+            throw new ClimaAlertRequestException('The request size is invalid.', 400);
         }
-
-        $value = $weather[$measurement];
-        if ((!is_int($value) && !is_float($value)) || !is_finite((float) $value)) {
-            throw new ClimaAlertRequestException('Weather measurements must be finite JSON numbers or null.', 422);
-        }
-
-        if ($measurement === 'windSpeed' && $value < 0) {
-            throw new ClimaAlertRequestException('Wind speed cannot be negative.', 422);
+        if ((int) $contentLength > CLIMA_ALERT_REQUEST_MAX_BYTES) {
+            throw new ClimaAlertRequestException('The request body is too large.', 413);
         }
     }
+}
 
-    if (array_key_exists('condition', $weather) && $weather['condition'] !== null) {
-        if (!is_string($weather['condition']) || strlen($weather['condition']) > 100) {
-            throw new ClimaAlertRequestException('Weather condition must be a short string or null.', 422);
+/** The current API endpoint remains the only provider fetcher and cache writer. */
+function climaAlertLoadTrustedWeather(PDO $pdo, array $location): array
+{
+    $parameters = climaRecommendationCacheParameters($location);
+    $requestedCity = is_string($location['city'] ?? null) ? $location['city'] : '';
+    $currentData = apiLoadCurrentWeatherForQuery(
+        $pdo,
+        $parameters['weather_query'],
+        $requestedCity,
+        static function () use ($pdo): void {
+            // A cache miss can reach OpenWeather only after the shared weather limits pass.
+            $identity = climaResolveRequestIdentity();
+            if (!climaRateLimitConsume($pdo, climaRateLimitRulesForRequest('weather', $identity))) {
+                throw new ClimaAlertRequestException('Too many weather requests. Please try again later.', 429);
+            }
         }
-        $weather['condition'] = trim($weather['condition']);
+    );
+
+    return climaAlertWeatherFromCurrentData($currentData);
+}
+
+/** Convert the validated server response to only the measurements used by alert rules. */
+function climaAlertWeatherFromCurrentData(array $currentData): array
+{
+    $main = $currentData['main'] ?? null;
+    $wind = $currentData['wind'] ?? [];
+    $weatherEntries = $currentData['weather'] ?? [];
+    if (!is_array($main) || !is_array($wind) || !is_array($weatherEntries)) {
+        throw new ClimaRecommendationWeatherUnavailableException('Current weather data is malformed.');
     }
 
-    if (array_key_exists('available', $weather) && !is_bool($weather['available'])) {
-        throw new ClimaAlertRequestException('Weather availability must be true or false.', 422);
+    $weather = ['available' => true];
+    $temperature = climaRecommendationCachedNumber($main['temp'] ?? null, null, null);
+    $windSpeed = climaRecommendationCachedNumber($wind['speed'] ?? null, 0, null);
+    $conditionEntry = $weatherEntries[0] ?? [];
+    if (!is_array($conditionEntry)) {
+        throw new ClimaRecommendationWeatherUnavailableException('Current weather data is malformed.');
+    }
+
+    if ($temperature !== null) $weather['temperature'] = $temperature;
+    if ($windSpeed !== null) $weather['windSpeed'] = $windSpeed;
+    $condition = climaRecommendationCachedText($conditionEntry['main'] ?? null);
+    if ($condition !== null) $weather['condition'] = $condition;
+
+    if (!isset($weather['temperature']) && !isset($weather['windSpeed']) && !isset($weather['condition'])) {
+        throw new ClimaRecommendationWeatherUnavailableException('Current weather measurements are unavailable.');
     }
 
     return $weather;
@@ -184,10 +180,7 @@ function climaAlertRunPython(array $payload): array
     return climaAlertValidatePythonResult($result);
 }
 
-/**
- * Run an argument-list command without a shell. Production callers supply only
- * the fixed interpreter and script paths above; request data is stdin only.
- */
+/** Preserve the alert runner's error contract while sharing bounded process controls. */
 function climaAlertExecuteProcess(
     array $command,
     string $input,
@@ -195,119 +188,18 @@ function climaAlertExecuteProcess(
     int $maxOutputBytes,
     ?string $workingDirectory = null
 ): string {
-    if (
-        !$command || !array_is_list($command) || $timeoutSeconds < 1 || $maxOutputBytes < 1 ||
-        count(array_filter($command, 'is_string')) !== count($command)
-    ) {
-        throw new ClimaAlertPythonException('The alert runtime configuration is invalid.');
-    }
-
-    $descriptors = [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
-    $process = @proc_open($command, $descriptors, $pipes, $workingDirectory);
-    if (!is_resource($process)) {
-        throw new ClimaAlertPythonException('Could not start the alert rules runtime.');
-    }
-
-    $output = '';
-    $errorOutput = '';
-    $timedOut = false;
-    $tooMuchOutput = false;
-    $observedExitCode = null;
-
     try {
-        $written = 0;
-        $inputLength = strlen($input);
-        while ($written < $inputLength) {
-            $count = fwrite($pipes[0], substr($input, $written));
-            if (!is_int($count) || $count <= 0) {
-                throw new ClimaAlertPythonException('Could not send alert evaluation input.');
-            }
-            $written += $count;
-        }
-        fclose($pipes[0]);
-
-        stream_set_blocking($pipes[1], false);
-        stream_set_blocking($pipes[2], false);
-        $startedAt = microtime(true);
-
-        while (true) {
-            $readPipes = [$pipes[1], $pipes[2]];
-            $writePipes = null;
-            $exceptPipes = null;
-            @stream_select($readPipes, $writePipes, $exceptPipes, 0, 100000);
-
-            foreach ($readPipes as $pipe) {
-                $chunk = fread($pipe, 8192);
-                if (!is_string($chunk) || $chunk === '') {
-                    continue;
-                }
-                if ($pipe === $pipes[1]) {
-                    $output .= $chunk;
-                } else {
-                    $errorOutput .= $chunk;
-                }
-            }
-
-            if (strlen($output) + strlen($errorOutput) > $maxOutputBytes) {
-                $tooMuchOutput = true;
-                proc_terminate($process, 9);
-                break;
-            }
-
-            $status = proc_get_status($process);
-            if (!$status['running']) {
-                $observedExitCode = $status['exitcode'];
-                foreach ([1, 2] as $pipeIndex) {
-                    while (!feof($pipes[$pipeIndex])) {
-                        $remaining = $maxOutputBytes + 1 - strlen($output) - strlen($errorOutput);
-                        if ($remaining <= 0) {
-                            $tooMuchOutput = true;
-                            break 2;
-                        }
-                        $chunk = fread($pipes[$pipeIndex], min(8192, $remaining));
-                        if (!is_string($chunk) || $chunk === '') {
-                            break;
-                        }
-                        if ($pipeIndex === 1) {
-                            $output .= $chunk;
-                        } else {
-                            $errorOutput .= $chunk;
-                        }
-                    }
-                }
-                break;
-            }
-
-            if ((microtime(true) - $startedAt) >= $timeoutSeconds) {
-                $timedOut = true;
-                proc_terminate($process, 9);
-                break;
-            }
-        }
-    } finally {
-        foreach ($pipes as $pipe) {
-            if (is_resource($pipe)) {
-                fclose($pipe);
-            }
-        }
-        $closedExitCode = proc_close($process);
+        return climaRunBoundedProcess(
+            $command,
+            $input,
+            $timeoutSeconds,
+            CLIMA_ALERT_PYTHON_INPUT_MAX_BYTES,
+            $maxOutputBytes,
+            $workingDirectory
+        );
+    } catch (ClimaPythonProcessException $error) {
+        throw new ClimaAlertPythonException('Alert evaluation could not complete.');
     }
-
-    if ($timedOut) {
-        throw new ClimaAlertPythonException('Alert evaluation timed out.');
-    }
-    if ($tooMuchOutput) {
-        throw new ClimaAlertPythonException('Alert evaluation returned too much data.');
-    }
-
-    $exitCode = is_int($observedExitCode) && $observedExitCode >= 0
-        ? $observedExitCode
-        : $closedExitCode;
-    if ($exitCode !== 0 || trim($output) === '') {
-        throw new ClimaAlertPythonException('Alert evaluation failed.');
-    }
-
-    return $output;
 }
 
 /** Reject unexpected Python output before returning it to the browser. */
@@ -362,44 +254,63 @@ function climaAlertValidatePythonResult(mixed $result): array
     return $result;
 }
 
+function climaAlertReadRequestBody(): string
+{
+    $stream = @fopen('php://input', 'rb');
+    if ($stream === false) {
+        throw new ClimaAlertRequestException('The request body could not be read.', 400);
+    }
+
+    $raw = stream_get_contents($stream, CLIMA_ALERT_REQUEST_MAX_BYTES + 1);
+    fclose($stream);
+    if (!is_string($raw)) {
+        throw new ClimaAlertRequestException('The request body could not be read.', 400);
+    }
+    if (strlen($raw) > CLIMA_ALERT_REQUEST_MAX_BYTES) {
+        throw new ClimaAlertRequestException('The request body is too large.', 413);
+    }
+    return $raw;
+}
+
+/** Fail closed when request-rate protection is unavailable or exhausted. */
+function climaAlertConsumeRequestLimits(PDO $pdo): void
+{
+    $identity = climaResolveRequestIdentity();
+    $rules = climaRateLimitRulesForRequest('alerts', $identity);
+    climaAlertAssertRequestAllowed(climaRateLimitConsume($pdo, $rules));
+}
+
+/** Keep an exhausted limit distinct from a protection-storage failure. */
+function climaAlertAssertRequestAllowed(bool $allowed): void
+{
+    if (!$allowed) {
+        throw new ClimaAlertRequestException('Too many alert checks. Please try again later.', 429);
+    }
+}
+
 function climaHandleAlertGenerationRequest(): void
 {
     try {
-        requirePost();
+        climaAlertValidateRequestMetadata($_SERVER);
         startClimaSession();
         $userId = requireLoggedInUserId();
+        $locationRequest = climaAlertDecodeLocationRequest(climaAlertReadRequestBody());
 
-        if (!climaAlertHasValidRequestOrigin($_SERVER)) {
-            jsonResponse(['success' => false, 'error' => 'The request origin could not be verified.'], 403);
-        }
+        // Consume both user and IP limits before profile, cache, provider, or Python work.
+        $pdo = climaGetProtectionPdo();
+        climaAlertConsumeRequestLimits($pdo);
 
-        $contentType = strtolower(trim(explode(';', (string) ($_SERVER['CONTENT_TYPE'] ?? ''))[0]));
-        if ($contentType !== 'application/json') {
-            jsonResponse(['success' => false, 'error' => 'Send the request as JSON.'], 415);
-        }
-
-        $contentLength = $_SERVER['CONTENT_LENGTH'] ?? null;
-        if ($contentLength !== null && $contentLength !== '') {
-            if (!ctype_digit((string) $contentLength)) {
-                jsonResponse(['success' => false, 'error' => 'The request size is invalid.'], 400);
-            }
-            if ((int) $contentLength > CLIMA_ALERT_REQUEST_MAX_BYTES) {
-                jsonResponse(['success' => false, 'error' => 'The request body is too large.'], 413);
-            }
-        }
-
-        $raw = file_get_contents('php://input', false, null, 0, CLIMA_ALERT_REQUEST_MAX_BYTES + 1);
-        if (!is_string($raw)) {
-            jsonResponse(['success' => false, 'error' => 'The request body could not be read.'], 400);
-        }
-
-        $weather = climaAlertValidateRequestJson($raw);
-        $pdo = getPDO();
         $user = fetchUserPayload($pdo, $userId);
         if (!$user) {
             jsonResponse(['success' => false, 'error' => 'User profile could not be loaded.'], 404);
         }
 
+        $location = $locationRequest['source'] === 'profile'
+            ? climaRecommendationResolveProfileLocation($user)
+            : $locationRequest;
+
+        // The user profile supplies the preferences, while api.php supplies validated current weather.
+        $weather = climaAlertLoadTrustedWeather($pdo, $location);
         $evaluation = climaAlertRunPython(climaAlertBuildPythonPayload($weather, $user));
         jsonResponse([
             'success' => true,
@@ -408,6 +319,19 @@ function climaHandleAlertGenerationRequest(): void
         ]);
     } catch (ClimaAlertRequestException $error) {
         jsonResponse(['success' => false, 'error' => $error->getMessage()], $error->httpStatus);
+    } catch (ClimaRecommendationRequestException $error) {
+        jsonResponse(['success' => false, 'error' => $error->getMessage()], $error->httpStatus);
+    } catch (ClimaRecommendationWeatherUnavailableException) {
+        jsonResponse(['success' => false, 'error' => 'Weather data is temporarily unavailable. Please try again.'], 503);
+    } catch (ApiEndpointException $error) {
+        if ($error->httpStatus === 429) {
+            jsonResponse(['success' => false, 'error' => 'Too many weather requests. Please try again later.'], 429);
+        }
+        error_log('Clima alert weather retrieval failed (' . $error->httpStatus . ').');
+        jsonResponse(['success' => false, 'error' => 'Weather data is temporarily unavailable. Please try again.'], 503);
+    } catch (ClimaApiProtectionException $error) {
+        error_log('Clima alert protection or weather cache is unavailable.');
+        jsonResponse(['success' => false, 'error' => 'Alert evaluation is temporarily unavailable. Please try again.'], 503);
     } catch (ClimaAlertPythonException $error) {
         error_log('Clima alert rules execution failed.');
         jsonResponse(['success' => false, 'error' => 'Alert evaluation is temporarily unavailable.'], 503);

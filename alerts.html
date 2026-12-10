@@ -13,13 +13,14 @@
 
     <script src="https://unpkg.com/lucide@latest" defer></script>
     <script src="scripts/auth.js" defer></script>
+    <script src="scripts/location-context.js" defer></script>
     <script src="scripts/alerts.js" defer></script>
 
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@100..900&amp;display=swap" rel="stylesheet" />
 </head>
-<body class="clima-app-page">
+<body class="clima-app-page" data-require-location="true">
     <div class="app-shell alerts-shell">
         <aside class="app-sidebar" aria-label="Main sidebar navigation">
             <a href="app.html" class="sidebar-brand" aria-label="Clima Home">

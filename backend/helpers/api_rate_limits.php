@@ -58,8 +58,7 @@ function climaGetProtectionPdo(): PDO
 function climaResolveRequestIdentity(): array
 {
     $secret = climaProtectionHmacKey();
-    $clientIp = climaResolveCanonicalClientIp();
-    $ipKey = hash_hmac('sha256', "ip\0" . $clientIp, $secret);
+    $ipKey = climaResolveRateLimitIpKey($secret);
     $userId = climaReadAuthenticatedSessionUserId();
 
     if ($userId === null) {
@@ -75,6 +74,13 @@ function climaResolveRequestIdentity(): array
         'principal_key' => hash_hmac('sha256', "user\0" . $userId, $secret),
         'ip_key' => $ipKey,
     ];
+}
+
+/** Resolve only the pseudonymous network identity when authentication is not yet established. */
+function climaResolveRateLimitIpKey(?string $secret = null): string
+{
+    $secret ??= climaProtectionHmacKey();
+    return hash_hmac('sha256', "ip\0" . climaResolveCanonicalClientIp(), $secret);
 }
 
 /**
@@ -163,7 +169,120 @@ function climaRateLimitRulesForRequest(string $endpoint, array $identity): array
         ];
     }
 
+    if ($endpoint === 'alerts') {
+        // Dashboard checks and Alerts-page refreshes are occasional, but each evaluation can access weather and run Python.
+        return [
+            [
+                'scope' => 'alerts_ip_aggregate',
+                'bucket_key' => $ipKey,
+                'limit' => 60,
+                'window_seconds' => 60,
+            ],
+            $principalType === 'authenticated'
+                ? [
+                    'scope' => 'alerts_user',
+                    'bucket_key' => $principalKey,
+                    'limit' => 12,
+                    'window_seconds' => 60,
+                ]
+                : [
+                    'scope' => 'alerts_anonymous_ip',
+                    'bucket_key' => $ipKey,
+                    'limit' => 6,
+                    'window_seconds' => 60,
+                ],
+        ];
+    }
+
+    if ($endpoint === 'auth_login') {
+        // This 30-per-15-minute IP limit is shared by all accounts behind a source.
+        return [[
+            'scope' => 'auth_login_ip',
+            'bucket_key' => $ipKey,
+            'limit' => 30,
+            'window_seconds' => 900,
+        ]];
+    }
+
+    if ($endpoint === 'auth_register') {
+        // Ten hourly registrations allow a small pilot cohort and retries while
+        // still bounding automated account creation from one client IP.
+        return [[
+            'scope' => 'auth_register_ip',
+            'bucket_key' => $ipKey,
+            'limit' => 10,
+            'window_seconds' => 3600,
+        ]];
+    }
+
+    if ($endpoint === 'password_change') {
+        if ($principalType !== 'authenticated') {
+            throw new InvalidArgumentException('An authenticated request identity is required.');
+        }
+
+        // Separate account and network ceilings constrain guessing without one shared IP disabling many accounts.
+        return [
+            [
+                'scope' => 'auth_password_change_user',
+                'bucket_key' => $principalKey,
+                'limit' => 5,
+                'window_seconds' => 900,
+            ],
+            [
+                'scope' => 'auth_password_change_ip',
+                'bucket_key' => $ipKey,
+                'limit' => 20,
+                'window_seconds' => 900,
+            ],
+        ];
+    }
+
     throw new InvalidArgumentException('Unsupported Clima API rate-limit endpoint.');
+}
+
+/**
+ * Build privacy-preserving login limits for one normalized email and source IP.
+ * Eight requests per account/IP stop one source from freezing an account for
+ * everyone else. The 60-per-account window still bounds distributed traffic;
+ * shared networks continue to share the separate 30-per-IP allowance.
+ */
+function climaRateLimitRulesForLoginAccount(string $email, array $identity): array
+{
+    $normalizedEmail = strtolower(trim($email));
+    $ipKey = $identity['ip_key'] ?? null;
+
+    if (
+        $normalizedEmail === '' ||
+        strlen($normalizedEmail) > 190 ||
+        filter_var($normalizedEmail, FILTER_VALIDATE_EMAIL) === false ||
+        !is_string($ipKey) ||
+        !preg_match('/^[a-f0-9]{64}$/D', $ipKey)
+    ) {
+        throw new InvalidArgumentException('A normalized login identity is required.');
+    }
+
+    $secret = climaProtectionHmacKey();
+    $accountKey = hash_hmac('sha256', "login-account\0" . $normalizedEmail, $secret);
+    $accountIpKey = hash_hmac(
+        'sha256',
+        "login-account-ip\0" . $accountKey . "\0" . $ipKey,
+        $secret
+    );
+
+    return [
+        [
+            'scope' => 'auth_login_account_ip',
+            'bucket_key' => $accountIpKey,
+            'limit' => 8,
+            'window_seconds' => 900,
+        ],
+        [
+            'scope' => 'auth_login_account',
+            'bucket_key' => $accountKey,
+            'limit' => 60,
+            'window_seconds' => 900,
+        ],
+    ];
 }
 
 /**

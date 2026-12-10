@@ -43,7 +43,7 @@
       }
 
       renderLocation(location);
-      await loadWeather(location);
+      await loadWeather(location, user);
     } catch (error) {
       if (initializationId === pageInitializationId) {
         showPageError("Weather information is unavailable right now.");
@@ -90,7 +90,7 @@
     elements.country.textContent = location.country;
   }
 
-  async function loadWeather(location) {
+  async function loadWeather(location, user) {
     const currentRequestId = ++requestId;
     if (requestController) requestController.abort();
     cancelWeatherInsight("Preparing a weather insight…");
@@ -123,7 +123,11 @@
       }
 
       const data = await response.json();
-      if (currentRequestId !== requestId) return;
+      // Keep the authenticated profile in scope for the post-fetch ownership check.
+      if (
+        currentRequestId !== requestId ||
+        window.ClimaLocation.resolve(user).requestKey !== location.requestKey
+      ) return;
       if (!isWeatherPayload(data)) throw new Error("weather_payload_invalid");
 
       updateLocationFromResponse(location, data);
@@ -135,7 +139,10 @@
       setStatus(hasCurrentWeather(data) ? "Weather data loaded" : "Some weather details are unavailable.");
       void loadWeatherInsight(currentRequestId, location);
     } catch (error) {
-      if (currentRequestId !== requestId || error.name === "AbortError") return;
+      if (
+        currentRequestId !== requestId || error.name === "AbortError" ||
+        window.ClimaLocation.resolve(user).requestKey !== location.requestKey
+      ) return;
       showPageError("Weather information is unavailable right now.");
     } finally {
       if (currentRequestId === requestId) requestController = null;
@@ -276,6 +283,14 @@
       const calendarDate = document.createElement("small");
       calendarDate.textContent = dateParts.calendarDate;
       date.append(weekday, calendarDate);
+      const coverage = document.createElement("small");
+      coverage.className = "upcoming-day-coverage";
+      coverage.textContent = day.coverage === "partial"
+        ? "Partial forecast"
+        : day.coverage === "complete"
+          ? "Local day covered"
+          : "Coverage unknown";
+      date.appendChild(coverage);
 
       const condition = createConditionNode(safeText(day.condition, 80) || "Condition unavailable");
 
@@ -288,8 +303,14 @@
       const precipitation = document.createElement("span");
       precipitation.className = "upcoming-day-precipitation";
       precipitation.textContent = probability === null
-        ? "Precip --"
-        : `Precip ${formatNumber(probability)}%`;
+        ? "Peak 3h: --"
+        : `Peak 3h: ${formatNumber(probability)}%`;
+      precipitation.setAttribute(
+        "aria-label",
+        probability === null
+          ? "Peak three-hour precipitation probability unavailable"
+          : `Peak three-hour precipitation probability: ${formatNumber(probability)}%`,
+      );
       range.append(rangeTitle, rangeSubtitle, precipitation);
       if (rainAmount !== null) {
         const rain = document.createElement("span");
@@ -357,8 +378,8 @@
       probability.className = "next-hour-precipitation";
       const probabilityValue = readProbability(interval.precipitationProbability);
       probability.textContent = probabilityValue === null
-        ? "Precip --"
-        : `Precip ${formatNumber(probabilityValue)}%`;
+        ? "3h precip --"
+        : `3h precip ${formatNumber(probabilityValue)}%`;
 
       item.append(time, icon, temperature, conditionLabel, probability);
       elements.hours.appendChild(item);
@@ -374,7 +395,7 @@
     elements.rainOutlook.removeAttribute("aria-label");
     const offset = readIntegerOffset(offsetValue);
     if (offset === null) {
-      setEmptyMessage(elements.rainOutlook, "Rain outlook is unavailable because local timezone data was not provided.");
+      setEmptyMessage(elements.rainOutlook, "Precipitation outlook is unavailable because local timezone data was not provided.");
       return;
     }
 
@@ -414,7 +435,7 @@
     });
 
     if (rendered === 0) {
-      setEmptyMessage(elements.rainOutlook, "Rain outlook is unavailable because no forecast intervals included a valid precipitation probability.");
+      setEmptyMessage(elements.rainOutlook, "Precipitation outlook is unavailable because no forecast intervals included a valid probability.");
     } else {
       elements.rainOutlook.setAttribute("role", "list");
       elements.rainOutlook.setAttribute("aria-label", "Precipitation probability by local forecast time");
