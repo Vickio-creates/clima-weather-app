@@ -22,8 +22,15 @@ fail() {
 request_status() {
     request_path="$1"
     shift
-    curl --path-as-is --silent --show-error --output "$temporary_dir/response" \
-        --write-out '%{http_code}' "$@" "$base_url$request_path" || printf '000'
+    if request_http_status="$(curl --path-as-is --silent --show-error \
+        --output "$temporary_dir/response" --write-out '%{http_code}' \
+        "$@" "$base_url$request_path" 2>/dev/null)"; then
+        request_curl_exit=0
+        printf '%s' "$request_http_status"
+    else
+        request_curl_exit=$?
+        printf '000'
+    fi
 }
 
 request_content_type() {
@@ -35,6 +42,7 @@ request_content_type() {
 ready=0
 attempt=0
 printf 'ok\n' > "$temporary_dir/expected-health-response"
+printf 'ok' > "$temporary_dir/expected-health-response-no-newline"
 while [ "$attempt" -lt 30 ]; do
     status="$(request_status /healthz.php)"
     if [ "$status" = "200" ] && cmp -s "$temporary_dir/expected-health-response" "$temporary_dir/response"; then
@@ -192,10 +200,11 @@ if [ -n "$diagnostic_base_url" ] || [ -n "$diagnostic_container_name" ] || [ -n 
         *[!a-f0-9]*) fail 'CI diagnostic token must be lowercase hexadecimal' ;;
     esac
 
-    diagnostic_request_status() {
-        diagnostic_case="$1"
-        token_mode="$2"
-        shift 2
+    verify_diagnostic_health_response() {
+        response_label="$1"
+        diagnostic_case="$2"
+        token_mode="$3"
+        shift 3
         set -- -H "X-Clima-Proxy-Case: $diagnostic_case" "$@"
         case "$token_mode" in
             correct)
@@ -210,9 +219,45 @@ if [ -n "$diagnostic_base_url" ] || [ -n "$diagnostic_container_name" ] || [ -n 
                 fail 'unknown temporary diagnostic token test mode'
                 ;;
         esac
-        curl --silent --show-error --output "$temporary_dir/diagnostic-response" \
-            --write-out '%{http_code}' \
-            "$@" "$diagnostic_base_url/healthz.php" || printf '000'
+        previous_base_url="$base_url"
+        base_url="$diagnostic_base_url"
+        request_status /healthz.php --max-time 10 "$@" >/dev/null
+        base_url="$previous_base_url"
+
+        response_status="$request_http_status"
+        response_curl_exit="$request_curl_exit"
+        response_bytes="$(wc -c < "$temporary_dir/response" | tr -d '[:space:]')"
+        case "$response_status" in
+            [0-9][0-9][0-9]) ;;
+            *) response_status='invalid' ;;
+        esac
+
+        if cmp -s "$temporary_dir/expected-health-response" "$temporary_dir/response"; then
+            response_body_class='exact_ok_newline'
+        elif cmp -s "$temporary_dir/expected-health-response-no-newline" "$temporary_dir/response"; then
+            response_body_class='missing_final_newline'
+        elif [ "$response_bytes" -gt 3 ] \
+            && head -c 3 "$temporary_dir/response" \
+                | cmp -s "$temporary_dir/expected-health-response" -; then
+            response_body_class='extra_bytes_after_ok'
+        else
+            response_body_class='unexpected_body'
+        fi
+
+        if [ "$response_status" = '200' ] && [ "$response_curl_exit" = '0' ] \
+            && cmp -s "$temporary_dir/expected-health-response" "$temporary_dir/response"; then
+            return 0
+        fi
+
+        case "$response_curl_exit" in
+            0) response_error_class='none' ;;
+            6|7|28|52) response_error_class='network' ;;
+            18|23) response_error_class='transfer' ;;
+            35) response_error_class='tls' ;;
+            55|56) response_error_class='connection_io' ;;
+            *) response_error_class='other' ;;
+        esac
+        fail "$response_label health response mismatch: http_status=$response_status response_bytes=$response_bytes body_class=$response_body_class curl_exit=$response_curl_exit curl_error_class=$response_error_class"
     }
 
     diagnostic_ready=0
@@ -234,27 +279,21 @@ if [ -n "$diagnostic_base_url" ] || [ -n "$diagnostic_container_name" ] || [ -n 
         fail 'an ordinary health check produced a diagnostic log entry'
     fi
 
-    status="$(diagnostic_request_status baseline missing)"
-    [ "$status" = "200" ] && cmp -s "$temporary_dir/expected-health-response" "$temporary_dir/diagnostic-response" \
-        || fail 'health response changed for a missing diagnostic token'
+    verify_diagnostic_health_response 'missing-token' baseline missing
     docker logs "$diagnostic_container_name" > "$temporary_dir/diagnostic-container-logs" 2>&1
     if grep -Fq 'Clima proxy diagnostic' "$temporary_dir/diagnostic-container-logs"; then
         fail 'a missing diagnostic token produced a diagnostic log entry'
     fi
 
-    status="$(diagnostic_request_status baseline incorrect)"
-    [ "$status" = "200" ] && cmp -s "$temporary_dir/expected-health-response" "$temporary_dir/diagnostic-response" \
-        || fail 'health response changed for an incorrect diagnostic token'
+    verify_diagnostic_health_response 'incorrect-token' baseline incorrect
     docker logs "$diagnostic_container_name" > "$temporary_dir/diagnostic-container-logs" 2>&1
     if grep -Fq 'Clima proxy diagnostic' "$temporary_dir/diagnostic-container-logs"; then
         fail 'an incorrect diagnostic token produced a diagnostic log entry'
     fi
 
-    status="$(diagnostic_request_status xff-chain-sentinel correct \
+    verify_diagnostic_health_response 'authorized-diagnostic' xff-chain-sentinel correct \
         -H 'X-Forwarded-Proto: https, http' \
-        -H 'X-Forwarded-For: 198.51.100.77, 203.0.113.44')"
-    [ "$status" = "200" ] && cmp -s "$temporary_dir/expected-health-response" "$temporary_dir/diagnostic-response" \
-        || fail 'authorized diagnostic request changed the normal health response'
+        -H 'X-Forwarded-For: 198.51.100.77, 203.0.113.44'
 
     diagnostic_logs_ready=0
     diagnostic_log_attempt=0
