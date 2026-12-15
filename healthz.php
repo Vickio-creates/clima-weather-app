@@ -38,8 +38,12 @@ function climaHealthProxyDiagnostic(array $server): void
         return;
     }
 
-    require_once __DIR__ . '/backend/helpers/response.php';
-    require_once __DIR__ . '/backend/helpers/api_rate_limits.php';
+    // Locally this endpoint is at the project root; Docker serves its copy from the public root while helpers stay under /opt/clima.
+    $applicationRoot = is_file(__DIR__ . '/backend/helpers/response.php')
+        ? __DIR__
+        : '/opt/clima';
+    require_once $applicationRoot . '/backend/helpers/response.php';
+    require_once $applicationRoot . '/backend/helpers/api_rate_limits.php';
 
     $previousServer = $_SERVER;
     $_SERVER = $server;
