@@ -42,18 +42,46 @@ done
 [ "$ready" -eq 1 ] || fail 'health endpoint did not become ready'
 pass 'health endpoint returns only the expected liveness response'
 
-docker exec "$container_name" php -r '
-$required = ["pdo_mysql", "mysqlnd", "curl", "mbstring", "session", "openssl"];
-foreach ($required as $extension) {
-    if (!extension_loaded($extension)) { exit(1); }
+if runtime_capability_report="$(docker exec "$container_name" php -r '
+$iniIs = static function (string $name, bool $expected): bool {
+    $value = ini_get($name);
+    if ($value === false) {
+        return false;
+    }
+    $parsed = filter_var($value, FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+    return $parsed !== null && $parsed === $expected;
+};
+
+$checks = [
+    "PHP extension pdo_mysql" => extension_loaded("pdo_mysql"),
+    "PHP extension mysqlnd" => extension_loaded("mysqlnd"),
+    "PHP extension curl" => extension_loaded("curl"),
+    "PHP extension mbstring" => extension_loaded("mbstring"),
+    "PHP extension session" => extension_loaded("session"),
+    "PHP extension openssl" => extension_loaded("openssl"),
+    "PDO MySQL CA option" => defined("PDO::MYSQL_ATTR_SSL_CA"),
+    "PDO MySQL server-certificate verification option" => defined("PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT"),
+    "Argon2id password hashing" => in_array("argon2id", password_algos(), true),
+    "PHP proc_open" => function_exists("proc_open"),
+    "/usr/bin/python3 executable" => is_executable("/usr/bin/python3"),
+    "CA certificate bundle readable" => is_readable("/etc/ssl/certs/ca-certificates.crt"),
+    "display_errors disabled" => $iniIs("display_errors", false),
+    "display_startup_errors disabled" => $iniIs("display_startup_errors", false),
+    "log_errors enabled" => $iniIs("log_errors", true),
+];
+
+$failed = false;
+foreach ($checks as $name => $passed) {
+    echo ($passed ? "[PASS] " : "[FAIL] ") . $name . PHP_EOL;
+    $failed = $failed || !$passed;
 }
-if (!defined("PDO::MYSQL_ATTR_SSL_CA") || !defined("PDO::MYSQL_ATTR_SSL_VERIFY_SERVER_CERT")) { exit(1); }
-if (!in_array("argon2id", password_algos(), true) || !function_exists("proc_open")) { exit(1); }
-if (!is_executable("/usr/bin/python3")) { exit(1); }
-if (!is_readable("/etc/ssl/certs/ca-certificates.crt")) { exit(1); }
-if (ini_get("display_errors") !== "0" || ini_get("display_startup_errors") !== "0" || ini_get("log_errors") !== "1") { exit(1); }
-' >/dev/null 2>&1 || fail 'required PHP or Python runtime capability check failed'
-pass 'PHP extensions, Argon2id, proc_open, PHP error settings, /usr/bin/python3, and the CA bundle are available'
+exit($failed ? 1 : 0);
+' 2>/dev/null)"; then
+    printf '%s\n' "$runtime_capability_report"
+else
+    printf '%s\n' "$runtime_capability_report"
+    fail 'one or more PHP, Python, CA, or PHP configuration checks failed'
+fi
 
 docker exec "$container_name" php -r '
 require "/opt/clima/backend/helpers/python_process.php";
