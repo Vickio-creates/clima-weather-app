@@ -1,0 +1,93 @@
+ServerTokens Prod
+ServerSignature Off
+TraceEnable Off
+
+<VirtualHost 0.0.0.0:__CLIMA_PORT__>
+ServerName localhost
+DocumentRoot /var/www/clima-public
+DirectoryIndex index.html
+
+AliasMatch ^/api\.php$ /opt/clima/api.php
+AliasMatch ^/location-search\.php$ /opt/clima/location-search.php
+AliasMatch ^/backend/auth/(login|register|logout|session)\.php$ /opt/clima/backend/auth/$1.php
+AliasMatch ^/backend/profile/(save_onboarding_location|update|update_preferences|update_notifications)\.php$ /opt/clima/backend/profile/$1.php
+AliasMatch ^/backend/security/change_password\.php$ /opt/clima/backend/security/change_password.php
+AliasMatch ^/backend/assistant/(chat|history)\.php$ /opt/clima/backend/assistant/$1.php
+AliasMatch ^/backend/recommendations/generate\.php$ /opt/clima/backend/recommendations/generate.php
+AliasMatch ^/backend/alerts/generate\.php$ /opt/clima/backend/alerts/generate.php
+
+<Directory "/var/www/clima-public">
+    Options -Indexes -Includes -ExecCGI -FollowSymLinks
+    AllowOverride None
+    Require all granted
+</Directory>
+
+# Internal PHP and Python source is readable to PHP includes but not served as files.
+<Directory "/opt/clima">
+    Options -Indexes -Includes -ExecCGI -FollowSymLinks
+    AllowOverride None
+    Require all denied
+</Directory>
+
+# No request is served unless it matches an explicit page, asset, or endpoint route below.
+<Location />
+    AuthMerging Off
+    Require all denied
+</Location>
+
+<LocationMatch "^/$">
+    AuthMerging Off
+    Require all granted
+</LocationMatch>
+<LocationMatch "^/(index|login|signup|app|forecast|assistant-chat|alerts|recommendations|profile|profile-edit|settings)\.html$">
+    AuthMerging Off
+    Require all granted
+</LocationMatch>
+<LocationMatch "^/onboarding/(location|welcome|notifications|weather-sensitive|activity)\.html$">
+    AuthMerging Off
+    Require all granted
+</LocationMatch>
+<LocationMatch "^/scripts/[A-Za-z0-9_-]+\.js$">
+    AuthMerging Off
+    Require all granted
+</LocationMatch>
+<LocationMatch "^/style/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.css$">
+    AuthMerging Off
+    Require all granted
+</LocationMatch>
+<LocationMatch "^/assets/images/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.(?:webp|png|jpe?g|svg)$">
+    AuthMerging Off
+    Require all granted
+</LocationMatch>
+<LocationMatch "^/(api|location-search|healthz)\.php$">
+    AuthMerging Off
+    Require all granted
+</LocationMatch>
+<LocationMatch "^/backend/auth/(login|register|logout|session)\.php$">
+    AuthMerging Off
+    Require all granted
+</LocationMatch>
+<LocationMatch "^/backend/profile/(save_onboarding_location|update|update_preferences|update_notifications)\.php$">
+    AuthMerging Off
+    Require all granted
+</LocationMatch>
+<LocationMatch "^/backend/security/change_password\.php$">
+    AuthMerging Off
+    Require all granted
+</LocationMatch>
+<LocationMatch "^/backend/assistant/(chat|history)\.php$">
+    AuthMerging Off
+    Require all granted
+</LocationMatch>
+<LocationMatch "^/backend/recommendations/generate\.php$">
+    AuthMerging Off
+    Require all granted
+</LocationMatch>
+<LocationMatch "^/backend/alerts/generate\.php$">
+    AuthMerging Off
+    Require all granted
+</LocationMatch>
+
+Header always set X-Content-Type-Options "nosniff"
+Header always set Referrer-Policy "strict-origin-when-cross-origin"
+</VirtualHost>

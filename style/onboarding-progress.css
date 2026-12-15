@@ -1,0 +1,35 @@
+/* Keep the five-step indicator inside narrow onboarding cards without changing desktop sizing. */
+@media (max-width: 480px) {
+    .onboarding-progress {
+        gap: 4px;
+        max-width: 100%;
+    }
+
+    .onboarding-progress > span:nth-child(odd) {
+        width: 28px;
+        height: 28px;
+        flex: 0 0 28px;
+    }
+
+    .onboarding-progress > span:nth-child(even) {
+        width: 16px;
+        flex: 0 0 16px;
+    }
+}
+
+@media (max-width: 315px) {
+    .onboarding-progress {
+        gap: 3px;
+    }
+
+    .onboarding-progress > span:nth-child(odd) {
+        width: 24px;
+        height: 24px;
+        flex-basis: 24px;
+    }
+
+    .onboarding-progress > span:nth-child(even) {
+        width: 12px;
+        flex-basis: 12px;
+    }
+}

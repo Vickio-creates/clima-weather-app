@@ -177,8 +177,53 @@ session_save_path($sessionDirectory);
 
 $originalIdle = getenv('CLIMA_SESSION_IDLE_TIMEOUT_SECONDS');
 $originalAbsolute = getenv('CLIMA_SESSION_ABSOLUTE_LIFETIME_SECONDS');
+$originalAppEnvironment = getenv('APP_ENV');
+$originalRenderEnvironment = getenv('RENDER');
 putenv('CLIMA_SESSION_IDLE_TIMEOUT_SECONDS');
 putenv('CLIMA_SESSION_ABSOLUTE_LIFETIME_SECONDS');
+$localHttpServer = ['HTTPS' => 'off', 'REMOTE_ADDR' => '127.0.0.1'];
+sessionSecurityCheck(
+    climaSessionTransportIsAllowed($localHttpServer, ['APP_ENV' => 'development']),
+    'Local development remains compatible with HTTP sessions.'
+);
+sessionSecurityCheck(
+    !climaSessionTransportIsAllowed($localHttpServer, ['APP_ENV' => 'production']),
+    'Production rejects HTTP when Clima cannot verify HTTPS.'
+);
+sessionSecurityCheck(
+    climaSessionTransportIsAllowed(['HTTPS' => 'on'], ['APP_ENV' => 'production']),
+    'Production accepts a directly verified HTTPS request.'
+);
+sessionSecurityCheck(
+    !climaSessionTransportIsAllowed(
+        ['HTTPS' => 'off', 'HTTP_X_FORWARDED_PROTO' => 'https', 'REMOTE_ADDR' => '203.0.113.20'],
+        ['RENDER' => 'true']
+    ),
+    'Production does not trust forwarded HTTPS from an unverified proxy.'
+);
+
+$originalHttps = $_SERVER['HTTPS'] ?? null;
+$_SERVER['HTTPS'] = 'off';
+putenv('APP_ENV=production');
+putenv('RENDER');
+try {
+    startClimaSession();
+    throw new RuntimeException('Production must not start a session over unverified HTTP.');
+} catch (RuntimeException $error) {
+    sessionSecurityCheck(
+        $error->getMessage() === 'Secure session transport is unavailable.'
+            && session_status() === PHP_SESSION_NONE,
+        'The HTTPS guard runs before session creation and emits a generic error.'
+    );
+}
+if ($originalHttps === null) {
+    unset($_SERVER['HTTPS']);
+} else {
+    $_SERVER['HTTPS'] = $originalHttps;
+}
+putenv($originalAppEnvironment === false ? 'APP_ENV' : 'APP_ENV=' . $originalAppEnvironment);
+putenv($originalRenderEnvironment === false ? 'RENDER' : 'RENDER=' . $originalRenderEnvironment);
+
 $policy = climaSessionExpiryPolicy();
 sessionSecurityCheck($policy === ['idle_seconds' => 1800, 'absolute_seconds' => 86400], 'Default expiry policy is 30 minutes idle and 24 hours absolute.');
 putenv('CLIMA_SESSION_IDLE_TIMEOUT_SECONDS=900');

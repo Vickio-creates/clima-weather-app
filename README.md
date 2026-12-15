@@ -112,6 +112,37 @@ Example hourly cron entry (replace both paths with the server's actual paths):
 0 * * * * /usr/bin/php /absolute/path/to/clima-weather-app/backend/maintenance/cleanup_api_data.php
 ```
 
+## Docker and Render pilot configuration
+
+The Docker image uses one Linux Apache/PHP 8.4 and Python 3 runtime because the Assistant, recommendation, and alert engines run as bounded Python subprocesses. It uses the committed `style/output.css`; Node.js is not needed in the running container. The image build copies the public pages/assets into Apache's document root and keeps PHP handlers, helpers, and Python engines outside that root. Apache maps only named PHP endpoints and denies all other paths. The health path `/healthz.php` is a liveness response only; it does not check TiDB, OpenWeather, or other dependencies.
+
+Set these variables in the Render service's runtime environment. Do not put secret values in Docker build arguments, the Dockerfile, or committed files:
+
+| Variable | Requirement |
+|---|---|
+| `APP_ENV` | Set to `production`. Render also sets `RENDER=true`; production configuration does not fall back to local PHP credentials. |
+| `CLIMA_DB_HOST` | TiDB endpoint hostname. |
+| `CLIMA_DB_PORT` | `4000` for the configured TiDB instance. |
+| `CLIMA_DB_NAME` | `clima_app`. |
+| `CLIMA_DB_USER` | Restricted, instance-prefixed runtime account. |
+| `CLIMA_DB_PASSWORD` | Runtime account password. |
+| `CLIMA_DB_CHARSET` | `utf8mb4`. |
+| `CLIMA_DB_SSL_CA` | `/etc/ssl/certs/ca-certificates.crt` in this Debian-based image; TLS chain and hostname verification remain enabled. |
+| `CLIMA_OPENWEATHER_API_KEY` | OpenWeather key. Production and Render require this environment setting. |
+| `CLIMA_RATE_LIMIT_HMAC_KEY` | Stable, randomly generated secret with at least 32 bytes. |
+| `CLIMA_TRUSTED_PROXIES` | Only verified immediate proxy addresses or CIDRs; do not use a blanket range or trust forwarded headers without proxy validation. |
+| `CLIMA_SESSION_IDLE_TIMEOUT_SECONDS` | Optional; defaults to 1800 seconds. |
+| `CLIMA_SESSION_ABSOLUTE_LIFETIME_SECONDS` | Optional; defaults to 86400 seconds. |
+| `PORT` | Supplied by Render; the container validates it and binds Apache to `0.0.0.0`. |
+
+In Render's service settings, choose Docker, use the repository root Dockerfile, select `/healthz.php` as the HTTP health-check path, and provide secrets as runtime environment values or secret files. The health check intentionally performs no database or provider request. Production session creation now fails closed if Clima cannot verify HTTPS directly or through its existing trusted-proxy allowlist; local/development HTTP remains supported. Before enabling authentication for real users, verify how Render's immediate proxy address and forwarded protocol/IP headers reach PHP, then configure only the confirmed proxy allowlist. Until then, authentication behind Render remains unavailable by design, and the proxy behavior is unverified.
+
+Render Free web services sleep after 15 minutes without inbound traffic and can take about a minute to wake. Their filesystem is ephemeral, so PHP file-backed sessions can be lost when an instance restarts or spins down; users may need to sign in again. Free services share workspace usage limits and are intended for pilots rather than always-on production availability. Monitor instance hours, outbound traffic, builds, and provider quota.
+
+The container does not run schema migrations or cleanup at startup. `backend/maintenance/cleanup_api_data.php` remains CLI-only and must not be exposed as an HTTP route. Render Free does not provide scheduled jobs; use a separately secured operator CLI process or review cleanup scheduling before the pilot grows. Never add a public maintenance endpoint.
+
+The credential-free container verification workflow is `.github/workflows/container-verify.yml`. It builds without publishing an image, starts a local test container on a GitHub-hosted Linux runner, verifies runtime capabilities, Python subprocess execution, health/static routes and denied paths, and removes the test container. It uses no production secrets and does not connect to TiDB or external APIs. Docker is not installed on the current Mac, so this workflow must pass before treating the image as container-verified.
+
 ## Project Structure
 
 clima-weather-app/

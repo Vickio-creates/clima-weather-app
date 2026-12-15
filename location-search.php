@@ -4,6 +4,7 @@ header("Content-Type: application/json; charset=UTF-8");
 
 require_once __DIR__ . '/backend/helpers/api_rate_limits.php';
 require_once __DIR__ . '/backend/helpers/weather_api_cache.php';
+require_once __DIR__ . '/backend/config/openweather.php';
 
 /** Carry a public response status until any active cache lease is released. */
 final class LocationSearchEndpointException extends RuntimeException
@@ -365,19 +366,8 @@ function locationSearchCacheOrRefresh(
     }
 }
 
-$configPath = __DIR__ . "/config.php";
-
-if (!is_file($configPath)) {
-    locationSearchError(500, "OpenWeather is not configured.");
-}
-
-require_once $configPath;
-
-if (
-    !defined("OPENWEATHER_API_KEY") ||
-    empty(OPENWEATHER_API_KEY) ||
-    OPENWEATHER_API_KEY === "your_api_key_here"
-) {
+$openWeatherApiKey = climaLoadOpenWeatherApiKey();
+if ($openWeatherApiKey === null) {
     locationSearchError(500, "OpenWeather is not configured.");
 }
 
@@ -475,7 +465,7 @@ if ($isReverseLookup) {
          . "?lat=" . rawurlencode((string) $latitude)
          . "&lon=" . rawurlencode((string) $longitude)
          . "&limit=1"
-         . "&appid=" . urlencode(OPENWEATHER_API_KEY);
+         . "&appid=" . urlencode($openWeatherApiKey);
     $cacheParameters = [
         'latitude' => $latitude,
         'longitude' => $longitude,
@@ -486,7 +476,7 @@ if ($isReverseLookup) {
     $url = "https://api.openweathermap.org/geo/1.0/direct"
          . "?q=" . $query
          . "&limit=5"
-         . "&appid=" . urlencode(OPENWEATHER_API_KEY);
+         . "&appid=" . urlencode($openWeatherApiKey);
     $cacheParameters = [
         'city' => $city,
         'country' => $countryCode,

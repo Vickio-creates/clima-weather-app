@@ -4,6 +4,7 @@ header("Content-Type: application/json; charset=utf-8");
 require_once __DIR__ . '/backend/helpers/api_rate_limits.php';
 require_once __DIR__ . '/backend/helpers/weather_api_cache.php';
 require_once __DIR__ . '/backend/helpers/weather_forecast.php';
+require_once __DIR__ . '/backend/config/openweather.php';
 
 /** Keep endpoint errors as data until any active cache lease has been released. */
 final class ApiEndpointException extends RuntimeException
@@ -498,12 +499,8 @@ function apiLoadCurrentWeatherForQuery(
     string $requestedCity,
     ?callable $onCacheMiss = null
 ): array {
-    $configPath = __DIR__ . '/config.php';
-    if (!is_file($configPath)) {
-        throw new ApiEndpointException(503, 'Weather service is not configured.');
-    }
-    require_once $configPath;
-    if (!defined('OPENWEATHER_API_KEY') || OPENWEATHER_API_KEY === '' || OPENWEATHER_API_KEY === 'your_api_key_here') {
+    $openWeatherApiKey = climaLoadOpenWeatherApiKey();
+    if ($openWeatherApiKey === null) {
         throw new ApiEndpointException(503, 'Weather service is not configured.');
     }
 
@@ -519,7 +516,7 @@ function apiLoadCurrentWeatherForQuery(
     }
 
     $url = 'https://api.openweathermap.org/data/2.5/weather?'
-        . $weatherQuery . '&appid=' . urlencode(OPENWEATHER_API_KEY) . '&units=metric';
+        . $weatherQuery . '&appid=' . urlencode($openWeatherApiKey) . '&units=metric';
 
     return apiWeatherDataFromCacheOrProvider(
         $pdo,
@@ -539,15 +536,8 @@ if (defined('CLIMA_API_LIBRARY_MODE') && CLIMA_API_LIBRARY_MODE === true) {
     return;
 }
 
-$configPath = __DIR__ . '/config.php';
-
-if (!file_exists($configPath)) {
-    apiJsonError(500, "OpenWeather is not configured.");
-}
-
-require_once $configPath;
-
-if (!defined('OPENWEATHER_API_KEY') || OPENWEATHER_API_KEY === '' || OPENWEATHER_API_KEY === 'your_api_key_here') {
+$openWeatherApiKey = climaLoadOpenWeatherApiKey();
+if ($openWeatherApiKey === null) {
     apiJsonError(500, "OpenWeather is not configured.");
 }
 
@@ -608,7 +598,7 @@ try {
 }
 
 // The API key remains confined to provider requests and is never part of a cache key.
-$forecastUrl = "https://api.openweathermap.org/data/2.5/forecast?" . $weatherQuery . "&appid=" . urlencode(OPENWEATHER_API_KEY) . "&units=metric";
+$forecastUrl = "https://api.openweathermap.org/data/2.5/forecast?" . $weatherQuery . "&appid=" . urlencode($openWeatherApiKey) . "&units=metric";
 
 // The HMAC key hides city and coordinate values in the database. The shared
 // request parameters keep equivalent provider requests in the same cache entry.

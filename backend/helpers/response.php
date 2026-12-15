@@ -8,6 +8,20 @@ function startClimaSession(): void
         return;
     }
 
+    $runtimeEnvironment = [];
+    foreach (['APP_ENV', 'RENDER'] as $name) {
+        $value = getenv($name);
+        if ($value !== false) {
+            $runtimeEnvironment[$name] = $value;
+        }
+    }
+
+    // Production must not issue an authentication cookie unless HTTPS was
+    // confirmed directly or through the existing trusted-proxy allowlist.
+    if (!climaSessionTransportIsAllowed($_SERVER, $runtimeEnvironment)) {
+        throw new RuntimeException('Secure session transport is unavailable.');
+    }
+
     // Strict mode rejects attacker-chosen session IDs before authentication.
     foreach ([
         'session.use_strict_mode' => '1',
@@ -24,6 +38,17 @@ function startClimaSession(): void
     if (!session_start()) {
         throw new RuntimeException('The session could not be started.');
     }
+}
+
+/** Local development stays usable over HTTP; production fails closed on uncertain HTTPS. */
+function climaSessionTransportIsAllowed(array $server, array $environment): bool
+{
+    $appEnvironment = strtolower(trim((string) ($environment['APP_ENV'] ?? '')));
+    $renderEnvironment = strtolower(trim((string) ($environment['RENDER'] ?? '')));
+    $requiresSecureTransport = $renderEnvironment === 'true'
+        || !in_array($appEnvironment, ['', 'local', 'development', 'test'], true);
+
+    return !$requiresSecureTransport || climaRequestIsSecure($server);
 }
 
 /** Use forwarded HTTPS metadata only when the immediate proxy is trusted. */

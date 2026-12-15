@@ -8,6 +8,7 @@
     <title>Lifestyle</title>
 
     <link rel="stylesheet" href="../style/output.css">
+    <link rel="stylesheet" href="../style/onboarding-progress.css">
     <script src="https://unpkg.com/lucide@latest" defer></script>
     <script src="../scripts/onboarding.js" defer></script>
 
@@ -43,35 +44,23 @@
             <path d="M35 7 14 34h15l-3 23 24-31H34l1-19Z" />
         </svg>
 
-        <ol class="absolute left-1/2 top-[clamp(30px,calc(50vh_-_379px),133px)] flex -translate-x-1/2 list-none items-center gap-3 p-0 max-md:top-6 [@media(max-height:720px)_and_(min-width:761px)]:top-[25px]"
-            aria-label="Onboarding progress">
-            <li>
-                <span
-                    class="grid size-8 place-items-center rounded-full border border-[#2d6cdf] bg-[#2d6cdf] text-white">
-                    <i data-lucide="check" class="size-4" aria-label="Completed"></i>
-                </span>
-            </li>
-
-            <li aria-current="step">
-                <span
-                    class="grid size-8 place-items-center rounded-full border border-[#2d6cdf] bg-[#2d6cdf] text-sm font-bold leading-none text-white">
-                    2
-                </span>
-            </li>
-            <li><span
-                    class="grid size-8 place-items-center rounded-full border border-slate-300 bg-white/80 text-sm font-semibold leading-none text-slate-600">3</span>
-            </li>
-            <li><span
-                    class="grid size-8 place-items-center rounded-full border border-slate-300 bg-white/80 text-sm font-semibold leading-none text-slate-600">4</span>
-            </li>
-            <li><span
-                    class="grid size-8 place-items-center rounded-full border border-slate-300 bg-white/80 text-sm font-semibold leading-none text-slate-600">5</span>
-            </li>
-        </ol>
-
         <section
             class="flex min-h-[580px] w-full max-w-[650px] shrink-0 -translate-y-[5px] flex-col items-center rounded-[32px] border border-white/75 bg-white/[0.78] pb-8 text-center shadow-[0_28px_64px_rgba(51,75,112,0.09)] max-md:h-auto max-md:min-h-0 max-md:translate-y-0 max-md:rounded-[26px] max-md:px-[22px] max-md:pb-[25px]"
             aria-labelledby="welcome-title">
+            <nav class="onboarding-progress mt-8 mb-8 flex items-center justify-center gap-3" aria-label="Onboarding progress">
+                <span class="grid size-8 place-items-center rounded-full bg-[#2d6cdf] text-white" aria-label="Step 1 completed">
+                    <i data-lucide="check" class="size-4" aria-hidden="true"></i>
+                </span>
+                <span class="h-1 w-8 rounded-full bg-[#2d6cdf]" aria-hidden="true"></span>
+                <span class="grid size-8 place-items-center rounded-full bg-[#2d6cdf] text-sm font-bold leading-none text-white ring-4 ring-blue-100" aria-current="step" aria-label="Step 2, current">2</span>
+                <span class="h-1 w-8 rounded-full bg-gray-200" aria-hidden="true"></span>
+                <span class="grid size-8 place-items-center rounded-full bg-gray-100 text-sm font-semibold leading-none text-gray-400" aria-label="Step 3, upcoming">3</span>
+                <span class="h-1 w-8 rounded-full bg-gray-200" aria-hidden="true"></span>
+                <span class="grid size-8 place-items-center rounded-full bg-gray-100 text-sm font-semibold leading-none text-gray-400" aria-label="Step 4, upcoming">4</span>
+                <span class="h-1 w-8 rounded-full bg-gray-200" aria-hidden="true"></span>
+                <span class="grid size-8 place-items-center rounded-full bg-gray-100 text-sm font-semibold leading-none text-gray-400" aria-label="Step 5, upcoming">5</span>
+            </nav>
+
             <!-- Clima logo -->
             <div class="flex h-[145px] w-full shrink-0 items-center justify-center max-md:h-[120px]"
                 aria-label="Clima logo">
@@ -164,15 +153,17 @@
                 <p id="activity-status" class="mt-4 min-h-5 text-sm text-rose-600" role="status"
                     aria-live="polite"></p>
 
-                <div class="mt-6 flex w-full items-center justify-between">
+                <div class="mt-auto flex items-center justify-between gap-4 pt-4">
                     <a href="welcome.html"
-                        class="grid h-[60px] w-[120px] max-w-[40%] place-items-center rounded-2xl border border-slate-200 bg-white text-[16px] font-semibold text-[#505b6c] transition hover:bg-slate-50 focus-visible:outline-3 focus-visible:outline-offset-4 focus-visible:outline-[#2d6cdf]/40">
+                        class="inline-flex items-center justify-center gap-2 rounded-xl border border-gray-200 px-5 py-3 font-semibold text-gray-600 transition hover:bg-gray-50">
+                        <i data-lucide="arrow-left" class="size-4" aria-hidden="true"></i>
                         Back
                     </a>
 
                     <button type="submit"
-                        class="grid h-[60px] w-[180px] max-w-[60%] place-items-center rounded-2xl bg-[#2d6cdf] text-[16px] font-bold text-white shadow-[0_12px_22px_rgba(45,108,223,0.24)] transition hover:bg-[#2563d5] focus-visible:outline-3 focus-visible:outline-offset-4 focus-visible:outline-[#2d6cdf]/40">
+                        class="inline-flex items-center justify-center gap-2 rounded-xl bg-[#2d6cdf] px-6 py-3 font-semibold text-white shadow-md shadow-blue-200 transition hover:bg-blue-700 focus:outline-none focus:ring-4 focus:ring-blue-200">
                         Next
+                        <i data-lucide="arrow-right" class="size-4" aria-hidden="true"></i>
                     </button>
                 </div>
             </form>
