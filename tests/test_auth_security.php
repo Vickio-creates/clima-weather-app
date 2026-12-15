@@ -105,6 +105,8 @@ expectAuthRequestError(
 );
 
 $trustedProxyBefore = getenv('CLIMA_TRUSTED_PROXIES');
+$renderBefore = getenv('RENDER');
+putenv('RENDER');
 putenv('CLIMA_TRUSTED_PROXIES=127.0.0.1');
 authCheck(
     climaRequestIsSecure(['HTTPS' => 'off', 'HTTP_X_FORWARDED_PROTO' => 'https', 'REMOTE_ADDR' => '127.0.0.1']),
@@ -122,6 +124,37 @@ authCheck(
     !climaRequestIsSecure(['HTTPS' => 'off', 'HTTP_X_FORWARDED_PROTO' => 'https', 'REMOTE_ADDR' => '203.0.113.8']),
     'An untrusted forwarded-protocol header is ignored.'
 );
+putenv('RENDER=true');
+putenv('CLIMA_TRUSTED_PROXIES=');
+$renderIngress = [
+    'HTTPS' => 'off',
+    'HTTP_X_FORWARDED_PROTO' => 'https',
+    'REMOTE_ADDR' => '127.0.0.1',
+    'HTTP_CF_CONNECTING_IP' => '198.51.100.12',
+    'HTTP_X_FORWARDED_FOR' => '203.0.113.99',
+];
+authCheck(climaRequestIsSecure($renderIngress), 'Render HTTPS is accepted only with the public-ingress client address marker.');
+authCheck(
+    climaAuthHasValidRequestOrigin(array_replace($validPost, $renderIngress)),
+    'Same-origin validation continues to recognize HTTPS through Render public ingress.'
+);
+authCheck(
+    !climaRequestIsSecure(array_replace($renderIngress, ['HTTP_CF_CONNECTING_IP' => 'invalid'])),
+    'A malformed Render client identity cannot authorize forwarded HTTPS.'
+);
+authCheck(
+    !climaRequestIsSecure(array_replace($renderIngress, ['HTTP_X_FORWARDED_PROTO' => 'http'])),
+    'A non-HTTPS forwarded protocol is rejected even on the Render public ingress.'
+);
+authCheck(
+    !climaRequestIsSecure(array_replace($renderIngress, ['HTTP_X_FORWARDED_PROTO' => 'https, http'])),
+    'A conflicting forwarded protocol chain is rejected.'
+);
+authCheck(
+    !climaRequestIsSecure(array_diff_key($renderIngress, ['HTTP_CF_CONNECTING_IP' => true])),
+    'X-Forwarded-Proto alone cannot authorize HTTPS in Render mode.'
+);
+putenv($renderBefore === false ? 'RENDER' : 'RENDER=' . $renderBefore);
 putenv($trustedProxyBefore === false ? 'CLIMA_TRUSTED_PROXIES' : 'CLIMA_TRUSTED_PROXIES=' . $trustedProxyBefore);
 
 $identity = [

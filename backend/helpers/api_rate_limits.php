@@ -574,6 +574,10 @@ function climaReadAuthenticatedSessionUserId(): ?int
 
 function climaResolveCanonicalClientIp(): string
 {
+    if (strtolower(trim((string) getenv('RENDER'))) === 'true') {
+        return climaResolveRenderIngressClientIp($_SERVER);
+    }
+
     $remoteAddress = $_SERVER['REMOTE_ADDR'] ?? null;
 
     if (!is_string($remoteAddress)) {
@@ -627,6 +631,21 @@ function climaResolveCanonicalClientIp(): string
     }
 
     return $remoteIp;
+}
+
+/** Use the Cloudflare address only within Render Free's documented public-ingress boundary. */
+function climaResolveRenderIngressClientIp(array $server): string
+{
+    $headerValue = $server['HTTP_CF_CONNECTING_IP'] ?? null;
+    $clientIp = is_string($headerValue)
+        ? climaNormalizeIpAddress(trim($headerValue))
+        : null;
+
+    if ($clientIp === null) {
+        throw new ClimaApiProtectionException('Client identity is unavailable.');
+    }
+
+    return $clientIp;
 }
 
 function climaNormalizeIpAddress(string $address): ?string

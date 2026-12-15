@@ -8,16 +8,9 @@ function startClimaSession(): void
         return;
     }
 
-    $runtimeEnvironment = [];
-    foreach (['APP_ENV', 'RENDER'] as $name) {
-        $value = getenv($name);
-        if ($value !== false) {
-            $runtimeEnvironment[$name] = $value;
-        }
-    }
+    $runtimeEnvironment = climaSessionRuntimeEnvironment();
 
-    // Production must not issue an authentication cookie unless HTTPS was
-    // confirmed directly or through the existing trusted-proxy allowlist.
+    // Production sessions start only after HTTPS is confirmed at the request boundary.
     if (!climaSessionTransportIsAllowed($_SERVER, $runtimeEnvironment)) {
         throw new RuntimeException('Secure session transport is unavailable.');
     }
@@ -40,18 +33,35 @@ function startClimaSession(): void
     }
 }
 
-/** Local development stays usable over HTTP; production fails closed on uncertain HTTPS. */
-function climaSessionTransportIsAllowed(array $server, array $environment): bool
+function climaSessionRuntimeEnvironment(): array
+{
+    $environment = [];
+    foreach (['APP_ENV', 'RENDER'] as $name) {
+        $value = getenv($name);
+        if ($value !== false) {
+            $environment[$name] = $value;
+        }
+    }
+
+    return $environment;
+}
+
+function climaSessionRequiresSecureTransport(array $environment): bool
 {
     $appEnvironment = strtolower(trim((string) ($environment['APP_ENV'] ?? '')));
     $renderEnvironment = strtolower(trim((string) ($environment['RENDER'] ?? '')));
-    $requiresSecureTransport = $renderEnvironment === 'true'
-        || !in_array($appEnvironment, ['', 'local', 'development', 'test'], true);
 
-    return !$requiresSecureTransport || climaRequestIsSecure($server);
+    return $renderEnvironment === 'true'
+        || !in_array($appEnvironment, ['', 'local', 'development', 'test'], true);
 }
 
-/** Use forwarded HTTPS metadata only when the immediate proxy is trusted. */
+/** Local development stays usable over HTTP; production fails closed on uncertain HTTPS. */
+function climaSessionTransportIsAllowed(array $server, array $environment): bool
+{
+    return !climaSessionRequiresSecureTransport($environment) || climaRequestIsSecure($server);
+}
+
+/** Use Render's verified public-ingress marker or the generic configured proxy allowlist. */
 function climaRequestIsSecure(array $server): bool
 {
     if (isset($server['HTTPS']) && in_array(strtolower((string) $server['HTTPS']), ['on', '1'], true)) {
@@ -60,10 +70,25 @@ function climaRequestIsSecure(array $server): bool
 
     $forwardedProto = $server['HTTP_X_FORWARDED_PROTO'] ?? null;
     $remoteAddress = $server['REMOTE_ADDR'] ?? null;
-    if (
-        !is_string($forwardedProto) || strtolower(trim($forwardedProto)) !== 'https' ||
-        !is_string($remoteAddress) || trim((string) getenv('CLIMA_TRUSTED_PROXIES')) === ''
-    ) {
+    if (!is_string($forwardedProto) || strtolower(trim($forwardedProto)) !== 'https') {
+        return false;
+    }
+
+    if (strtolower(trim((string) getenv('RENDER'))) === 'true') {
+        if (!function_exists('climaResolveRenderIngressClientIp')) {
+            require_once __DIR__ . '/api_rate_limits.php';
+        }
+
+        try {
+            // Render Free only accepts public ingress; Cloudflare rejects caller-supplied CF-Connecting-IP headers.
+            climaResolveRenderIngressClientIp($server);
+            return true;
+        } catch (Throwable) {
+            return false;
+        }
+    }
+
+    if (!is_string($remoteAddress) || trim((string) getenv('CLIMA_TRUSTED_PROXIES')) === '') {
         return false;
     }
 
@@ -87,7 +112,8 @@ function climaSessionCookieOptions(array $server): array
         'path' => '/',
         'httponly' => true,
         'samesite' => 'Lax',
-        'secure' => climaRequestIsSecure($server),
+        'secure' => climaSessionRequiresSecureTransport(climaSessionRuntimeEnvironment())
+            || climaRequestIsSecure($server),
     ];
 }
 

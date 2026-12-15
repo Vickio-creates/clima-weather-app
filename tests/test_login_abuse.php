@@ -292,7 +292,9 @@ loginAbuseCheck(
 
 $savedServer = $_SERVER;
 $savedTrustedProxies = getenv('CLIMA_TRUSTED_PROXIES');
+$savedRender = getenv('RENDER');
 putenv('CLIMA_TRUSTED_PROXIES=');
+putenv('RENDER');
 $_SERVER = [
     'REMOTE_ADDR' => '203.0.113.44',
     'HTTP_X_FORWARDED_FOR' => '198.51.100.12',
@@ -304,8 +306,54 @@ $_SERVER = [
     'HTTP_X_FORWARDED_FOR' => '198.51.100.12',
 ];
 loginAbuseCheck(climaResolveCanonicalClientIp() === '198.51.100.12', 'Forwarded client IP is used only from the configured proxy.');
+
+putenv('RENDER=true');
+putenv('CLIMA_TRUSTED_PROXIES=');
+$_SERVER = [
+    'REMOTE_ADDR' => '127.0.0.1',
+    'HTTP_CF_CONNECTING_IP' => '198.51.100.12',
+    'HTTP_X_FORWARDED_FOR' => '203.0.113.44',
+];
+loginAbuseCheck(
+    climaResolveCanonicalClientIp() === '198.51.100.12',
+    'Render rate-limit identity uses the validated single Cloudflare address, not the caller-controlled XFF chain.'
+);
+$renderHmacKey = str_repeat('r', 32);
+$firstRenderRateLimitKey = climaResolveRateLimitIpKey($renderHmacKey);
+$_SERVER['HTTP_X_FORWARDED_FOR'] = '192.0.2.77, 203.0.113.88';
+loginAbuseCheck(
+    climaResolveCanonicalClientIp() === '198.51.100.12'
+        && climaResolveRateLimitIpKey($renderHmacKey) === $firstRenderRateLimitKey
+        && preg_match('/^[a-f0-9]{64}$/D', $firstRenderRateLimitKey) === 1,
+    'Changing XFF cannot change or expose the pseudonymous Render rate-limit identity.'
+);
+
+foreach ([
+    ['REMOTE_ADDR' => '127.0.0.1'],
+    ['REMOTE_ADDR' => '127.0.0.1', 'HTTP_CF_CONNECTING_IP' => 'not-an-ip'],
+    ['REMOTE_ADDR' => '127.0.0.1', 'HTTP_CF_CONNECTING_IP' => '198.51.100.1, 203.0.113.1'],
+] as $invalidRenderIdentity) {
+    $_SERVER = $invalidRenderIdentity + ['HTTP_X_FORWARDED_FOR' => '198.51.100.12'];
+    try {
+        climaResolveRateLimitIpKey($renderHmacKey);
+        throw new RuntimeException('An unavailable Render client identity must fail closed.');
+    } catch (ClimaApiProtectionException) {
+        loginAbuseCheck(true, 'Missing or malformed Render identity fails safely without XFF fallback.');
+    }
+}
+
+putenv('RENDER');
+$_SERVER = [
+    'REMOTE_ADDR' => '203.0.113.55',
+    'HTTP_CF_CONNECTING_IP' => '198.51.100.12',
+];
+loginAbuseCheck(
+    climaResolveCanonicalClientIp() === '203.0.113.55',
+    'A CF header does not replace the existing non-Render local identity behavior.'
+);
 $_SERVER = $savedServer;
 putenv($savedTrustedProxies === false ? 'CLIMA_TRUSTED_PROXIES' : 'CLIMA_TRUSTED_PROXIES=' . $savedTrustedProxies);
+putenv($savedRender === false ? 'RENDER' : 'RENDER=' . $savedRender);
 
 $cleanupPdo = new MemoryLoginCleanupPdo();
 $now = time();

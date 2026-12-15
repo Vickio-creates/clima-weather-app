@@ -37,31 +37,11 @@ jobs:
             --env PORT=10000 \
             clima-container-verification:${{ github.sha }}
 
-      - name: Verify container runtime, HTTP allowlist, and temporary proxy diagnostics
-        run: |
-          set +x
-          umask 077
-          diagnostic_token="$(openssl rand -hex 32)"
-          # Mask the synthetic value before it enters any container command.
-          printf '::add-mask::%s\n' "$diagnostic_token"
-          diagnostic_env_file="$(mktemp)"
-          trap 'rm -f "$diagnostic_env_file"; unset CLIMA_PROXY_CI_DIAGNOSTIC_TOKEN' EXIT
-          printf 'APP_ENV=production\nRENDER=true\nPORT=10000\nCLIMA_PROXY_DIAGNOSTICS_ENABLED=1\nCLIMA_PROXY_DIAGNOSTIC_TOKEN=%s\nCLIMA_PROXY_EXPECTED_CLIENT_IP=192.0.2.123\n' \
-            "$diagnostic_token" > "$diagnostic_env_file"
-          export CLIMA_PROXY_CI_DIAGNOSTIC_TOKEN="$diagnostic_token"
-          unset diagnostic_token
-          docker run --detach \
-            --name clima-diagnostic-check \
-            --publish 127.0.0.1:18081:10000 \
-            --env-file "$diagnostic_env_file" \
-            clima-container-verification:${{ github.sha }}
-          sh docker/verify-container.sh \
-            http://127.0.0.1:18080 clima-container-check \
-            http://127.0.0.1:18081 clima-diagnostic-check
+      - name: Verify container runtime and HTTP allowlist
+        run: sh docker/verify-container.sh
 
       - name: Remove test container and local CI image
         if: always()
         run: |
-          docker rm --force clima-diagnostic-check >/dev/null 2>&1 || true
           docker rm --force clima-container-check >/dev/null 2>&1 || true
           docker image rm clima-container-verification:${{ github.sha }} >/dev/null 2>&1 || true

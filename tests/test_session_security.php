@@ -179,6 +179,7 @@ $originalIdle = getenv('CLIMA_SESSION_IDLE_TIMEOUT_SECONDS');
 $originalAbsolute = getenv('CLIMA_SESSION_ABSOLUTE_LIFETIME_SECONDS');
 $originalAppEnvironment = getenv('APP_ENV');
 $originalRenderEnvironment = getenv('RENDER');
+$originalTrustedProxies = getenv('CLIMA_TRUSTED_PROXIES');
 putenv('CLIMA_SESSION_IDLE_TIMEOUT_SECONDS');
 putenv('CLIMA_SESSION_ABSOLUTE_LIFETIME_SECONDS');
 $localHttpServer = ['HTTPS' => 'off', 'REMOTE_ADDR' => '127.0.0.1'];
@@ -201,6 +202,44 @@ sessionSecurityCheck(
     ),
     'Production does not trust forwarded HTTPS from an unverified proxy.'
 );
+
+putenv('RENDER=true');
+putenv('CLIMA_TRUSTED_PROXIES=');
+$renderHttpsServer = [
+    'HTTPS' => 'off',
+    'HTTP_X_FORWARDED_PROTO' => 'https',
+    'REMOTE_ADDR' => '127.0.0.1',
+    'HTTP_CF_CONNECTING_IP' => '198.51.100.12',
+];
+sessionSecurityCheck(
+    climaSessionTransportIsAllowed($renderHttpsServer, ['RENDER' => 'true']),
+    'Render public HTTPS is accepted with a valid platform client identity and forwarded scheme.'
+);
+sessionSecurityCheck(
+    !climaSessionTransportIsAllowed(array_diff_key($renderHttpsServer, ['HTTP_CF_CONNECTING_IP' => true]), ['RENDER' => 'true']),
+    'Render refuses forwarded HTTPS when the platform client identity is missing.'
+);
+$renderCookie = climaSessionCookieOptions(['HTTPS' => 'off']);
+sessionSecurityCheck(
+    $renderCookie['secure'] === true && $renderCookie['httponly'] === true && $renderCookie['samesite'] === 'Lax',
+    'Render production session cookies always use Secure, HttpOnly, and SameSite=Lax.'
+);
+putenv('RENDER');
+putenv('APP_ENV=production');
+$productionCookie = climaSessionCookieOptions(['HTTPS' => 'off']);
+sessionSecurityCheck(
+    $productionCookie['secure'] === true,
+    'Non-Render production cookie options also require Secure.'
+);
+putenv('APP_ENV=development');
+$localCookie = climaSessionCookieOptions(['HTTPS' => 'off']);
+sessionSecurityCheck(
+    $localCookie['secure'] === false && $localCookie['httponly'] === true && $localCookie['samesite'] === 'Lax',
+    'Local HTTP keeps Secure-cookie compatibility while retaining HttpOnly and SameSite=Lax.'
+);
+putenv($originalAppEnvironment === false ? 'APP_ENV' : 'APP_ENV=' . $originalAppEnvironment);
+putenv($originalRenderEnvironment === false ? 'RENDER' : 'RENDER=' . $originalRenderEnvironment);
+putenv($originalTrustedProxies === false ? 'CLIMA_TRUSTED_PROXIES' : 'CLIMA_TRUSTED_PROXIES=' . $originalTrustedProxies);
 
 $originalHttps = $_SERVER['HTTPS'] ?? null;
 $_SERVER['HTTPS'] = 'off';
