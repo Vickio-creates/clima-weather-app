@@ -4,6 +4,9 @@ set -eu
 
 base_url="${1:-http://127.0.0.1:18080}"
 container_name="${2:-clima-container-check}"
+diagnostic_base_url="${3:-}"
+diagnostic_container_name="${4:-}"
+diagnostic_token="${CLIMA_PROXY_CI_DIAGNOSTIC_TOKEN:-}"
 temporary_dir="$(mktemp -d)"
 trap 'rm -rf "$temporary_dir"' EXIT HUP INT TERM
 
@@ -18,8 +21,9 @@ fail() {
 
 request_status() {
     request_path="$1"
+    shift
     curl --path-as-is --silent --show-error --output "$temporary_dir/response" \
-        --write-out '%{http_code}' "$base_url$request_path" || printf '000'
+        --write-out '%{http_code}' "$@" "$base_url$request_path" || printf '000'
 }
 
 request_content_type() {
@@ -30,9 +34,10 @@ request_content_type() {
 
 ready=0
 attempt=0
+printf 'ok\n' > "$temporary_dir/expected-health-response"
 while [ "$attempt" -lt 30 ]; do
     status="$(request_status /healthz.php)"
-    if [ "$status" = "200" ] && [ "$(cat "$temporary_dir/response")" = "ok" ]; then
+    if [ "$status" = "200" ] && cmp -s "$temporary_dir/expected-health-response" "$temporary_dir/response"; then
         ready=1
         break
     fi
@@ -41,6 +46,22 @@ while [ "$attempt" -lt 30 ]; do
 done
 [ "$ready" -eq 1 ] || fail 'health endpoint did not become ready'
 pass 'health endpoint returns only the expected liveness response'
+
+# The first container has no diagnostic environment variables, so even a
+# syntactically valid request must leave the temporary diagnostic log empty.
+status="$(request_status /healthz.php -H 'X-Clima-Proxy-Case: baseline')"
+[ "$status" = "200" ] && cmp -s "$temporary_dir/expected-health-response" "$temporary_dir/response" \
+    || fail 'health response changed when the diagnostic token was missing'
+status="$(request_status /healthz.php \
+    -H 'X-Clima-Proxy-Diagnostic: 0000000000000000000000000000000000000000000000000000000000000000' \
+    -H 'X-Clima-Proxy-Case: baseline')"
+[ "$status" = "200" ] && cmp -s "$temporary_dir/expected-health-response" "$temporary_dir/response" \
+    || fail 'health response changed for an unauthorized diagnostic request'
+docker logs "$container_name" > "$temporary_dir/default-container-logs" 2>&1
+if grep -Fq 'Clima proxy diagnostic' "$temporary_dir/default-container-logs"; then
+    fail 'diagnostics were logged while disabled by default'
+fi
+pass 'diagnostics remain disabled by default and missing or incorrect tokens create no log entries'
 
 if runtime_capability_report="$(docker exec "$container_name" php -r '
 $iniIs = static function (string $name, bool $expected): bool {
@@ -161,5 +182,116 @@ for path in \
     [ "$status" != "200" ] || fail "private or unrecognized path was served: $path"
 done
 pass 'private source, config, development files, and encoded traversal probes are denied'
+
+if [ -n "$diagnostic_base_url" ] || [ -n "$diagnostic_container_name" ] || [ -n "$diagnostic_token" ]; then
+    [ -n "$diagnostic_base_url" ] && [ -n "$diagnostic_container_name" ] \
+        || fail 'temporary diagnostic container arguments are incomplete'
+    [ "${#diagnostic_token}" -eq 64 ] \
+        || fail 'CI diagnostic token must be a 64-character synthetic hexadecimal value'
+    case "$diagnostic_token" in
+        *[!a-f0-9]*) fail 'CI diagnostic token must be lowercase hexadecimal' ;;
+    esac
+
+    diagnostic_request_status() {
+        diagnostic_case="$1"
+        token_mode="$2"
+        shift 2
+        set -- -H "X-Clima-Proxy-Case: $diagnostic_case" "$@"
+        case "$token_mode" in
+            correct)
+                set -- -H "X-Clima-Proxy-Diagnostic: $diagnostic_token" "$@"
+                ;;
+            incorrect)
+                set -- -H 'X-Clima-Proxy-Diagnostic: 0000000000000000000000000000000000000000000000000000000000000000' "$@"
+                ;;
+            missing)
+                ;;
+            *)
+                fail 'unknown temporary diagnostic token test mode'
+                ;;
+        esac
+        curl --silent --show-error --output "$temporary_dir/diagnostic-response" \
+            --write-out '%{http_code}' \
+            "$@" "$diagnostic_base_url/healthz.php" || printf '000'
+    }
+
+    diagnostic_ready=0
+    diagnostic_attempt=0
+    while [ "$diagnostic_attempt" -lt 30 ]; do
+        diagnostic_status="$(curl --silent --show-error --output "$temporary_dir/diagnostic-response" \
+            --write-out '%{http_code}' "$diagnostic_base_url/healthz.php" || printf '000')"
+        if [ "$diagnostic_status" = "200" ] \
+            && cmp -s "$temporary_dir/expected-health-response" "$temporary_dir/diagnostic-response"; then
+            diagnostic_ready=1
+            break
+        fi
+        diagnostic_attempt=$((diagnostic_attempt + 1))
+        sleep 1
+    done
+    [ "$diagnostic_ready" -eq 1 ] || fail 'diagnostic container Apache did not become ready'
+    docker logs "$diagnostic_container_name" > "$temporary_dir/diagnostic-container-logs" 2>&1
+    if grep -Fq 'Clima proxy diagnostic' "$temporary_dir/diagnostic-container-logs"; then
+        fail 'an ordinary health check produced a diagnostic log entry'
+    fi
+
+    status="$(diagnostic_request_status baseline missing)"
+    [ "$status" = "200" ] && cmp -s "$temporary_dir/expected-health-response" "$temporary_dir/diagnostic-response" \
+        || fail 'health response changed for a missing diagnostic token'
+    docker logs "$diagnostic_container_name" > "$temporary_dir/diagnostic-container-logs" 2>&1
+    if grep -Fq 'Clima proxy diagnostic' "$temporary_dir/diagnostic-container-logs"; then
+        fail 'a missing diagnostic token produced a diagnostic log entry'
+    fi
+
+    status="$(diagnostic_request_status baseline incorrect)"
+    [ "$status" = "200" ] && cmp -s "$temporary_dir/expected-health-response" "$temporary_dir/diagnostic-response" \
+        || fail 'health response changed for an incorrect diagnostic token'
+    docker logs "$diagnostic_container_name" > "$temporary_dir/diagnostic-container-logs" 2>&1
+    if grep -Fq 'Clima proxy diagnostic' "$temporary_dir/diagnostic-container-logs"; then
+        fail 'an incorrect diagnostic token produced a diagnostic log entry'
+    fi
+
+    status="$(diagnostic_request_status xff-chain-sentinel correct \
+        -H 'X-Forwarded-Proto: https, http' \
+        -H 'X-Forwarded-For: 198.51.100.77, 203.0.113.44')"
+    [ "$status" = "200" ] && cmp -s "$temporary_dir/expected-health-response" "$temporary_dir/diagnostic-response" \
+        || fail 'authorized diagnostic request changed the normal health response'
+
+    diagnostic_logs_ready=0
+    diagnostic_log_attempt=0
+    while [ "$diagnostic_log_attempt" -lt 20 ]; do
+        docker logs "$diagnostic_container_name" > "$temporary_dir/diagnostic-container-logs" 2>&1
+        if grep -Fq '"php_remote_addr":' "$temporary_dir/diagnostic-container-logs" \
+            && grep -Eq 'connection_peer=[0-9A-Fa-f:.]+ effective_client=[0-9A-Fa-f:.]+' "$temporary_dir/diagnostic-container-logs"; then
+            diagnostic_logs_ready=1
+            break
+        fi
+        diagnostic_log_attempt=$((diagnostic_log_attempt + 1))
+        sleep 1
+    done
+    [ "$diagnostic_logs_ready" -eq 1 ] || fail 'authorized diagnostics did not produce both PHP and Apache log entries'
+
+    diagnostic_entry_count="$(grep -Fc 'Clima proxy diagnostic' "$temporary_dir/diagnostic-container-logs" || true)"
+    [ "$diagnostic_entry_count" = "2" ] \
+        || fail 'authorized request did not produce exactly one PHP and one Apache diagnostic entry'
+    grep -F 'Clima proxy diagnostic {' "$temporary_dir/diagnostic-container-logs" \
+        | grep -Fq '"case":"xff-chain-sentinel"' \
+        || fail 'PHP diagnostic entry did not include the expected validated case'
+    grep -F 'Clima proxy diagnostic {' "$temporary_dir/diagnostic-container-logs" \
+        | grep -Fq '"apache_peer_log_armed":true' \
+        || fail 'PHP diagnostic entry did not confirm the Apache log gate was armed'
+    grep -Eq 'Clima proxy diagnostic case=xff-chain-sentinel connection_peer=[0-9A-Fa-f:.]+ effective_client=[0-9A-Fa-f:.]+ method=GET path=/healthz.php status=200' \
+        "$temporary_dir/diagnostic-container-logs" \
+        || fail 'Apache diagnostic entry did not include both address identities'
+
+    if grep -Fq "$diagnostic_token" "$temporary_dir/diagnostic-container-logs" \
+        || grep -Fq 'X-Forwarded-For' "$temporary_dir/diagnostic-container-logs" \
+        || grep -Fq 'X-Forwarded-Proto' "$temporary_dir/diagnostic-container-logs" \
+        || grep -Fq '198.51.100.77' "$temporary_dir/diagnostic-container-logs" \
+        || grep -Fq '203.0.113.44' "$temporary_dir/diagnostic-container-logs" \
+        || grep -Fq 'https, http' "$temporary_dir/diagnostic-container-logs"; then
+        fail 'captured diagnostic logs contain a token or raw forwarded-header data'
+    fi
+    pass 'authorized diagnostics produce sanitized PHP and Apache peer/effective-client entries'
+fi
 
 printf 'Container verification completed successfully.\n'

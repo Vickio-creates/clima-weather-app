@@ -37,11 +37,27 @@ jobs:
             --env PORT=10000 \
             clima-container-verification:${{ github.sha }}
 
-      - name: Verify container runtime and HTTP allowlist
-        run: sh docker/verify-container.sh http://127.0.0.1:18080 clima-container-check
+      - name: Verify container runtime, HTTP allowlist, and temporary proxy diagnostics
+        run: |
+          diagnostic_token="$(openssl rand -hex 32)"
+          docker run --detach \
+            --name clima-diagnostic-check \
+            --publish 127.0.0.1:18081:10000 \
+            --env APP_ENV=production \
+            --env RENDER=true \
+            --env PORT=10000 \
+            --env CLIMA_PROXY_DIAGNOSTICS_ENABLED=1 \
+            --env "CLIMA_PROXY_DIAGNOSTIC_TOKEN=$diagnostic_token" \
+            --env CLIMA_PROXY_EXPECTED_CLIENT_IP=192.0.2.123 \
+            clima-container-verification:${{ github.sha }}
+          CLIMA_PROXY_CI_DIAGNOSTIC_TOKEN="$diagnostic_token" \
+            sh docker/verify-container.sh \
+              http://127.0.0.1:18080 clima-container-check \
+              http://127.0.0.1:18081 clima-diagnostic-check
 
       - name: Remove test container and local CI image
         if: always()
         run: |
+          docker rm --force clima-diagnostic-check >/dev/null 2>&1 || true
           docker rm --force clima-container-check >/dev/null 2>&1 || true
           docker image rm clima-container-verification:${{ github.sha }} >/dev/null 2>&1 || true

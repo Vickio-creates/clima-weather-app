@@ -7,6 +7,10 @@ ServerName localhost
 DocumentRoot /var/www/clima-public
 DirectoryIndex index.html
 
+# PHP arms this conditional log only after validating the temporary secret header.
+# The format omits the token, other headers, cookies, query strings, and user data.
+CustomLog /proc/self/fd/2 "Clima proxy diagnostic case=%{CLIMA_PROXY_DIAGNOSTIC_CASE}e connection_peer=%{c}a effective_client=%a method=%m path=%U status=%>s" env=CLIMA_PROXY_DIAGNOSTIC_VALID
+
 AliasMatch ^/api\.php$ /opt/clima/api.php
 AliasMatch ^/location-search\.php$ /opt/clima/location-search.php
 AliasMatch ^/backend/auth/(login|register|logout|session)\.php$ /opt/clima/backend/auth/$1.php
