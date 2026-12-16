@@ -93,6 +93,11 @@ $validServer = [
     'CONTENT_LENGTH' => '80',
     'HTTP_SEC_FETCH_SITE' => 'same-origin',
 ];
+// Set proxy settings explicitly so these request checks stay deterministic in CI and locally.
+$originalRender = getenv('RENDER');
+$originalTrustedProxies = getenv('CLIMA_TRUSTED_PROXIES');
+putenv('RENDER');
+putenv('CLIMA_TRUSTED_PROXIES');
 climaRecommendationValidateRequestMetadata($validServer);
 recommendationEndpointTest(true, 'Same-origin JSON POST metadata is accepted');
 foreach ([
@@ -108,6 +113,45 @@ foreach ([
         $status
     );
 }
+
+putenv('RENDER=true');
+$renderServer = array_replace($validServer, [
+    'HTTP_ORIGIN' => 'https://clima.example.test',
+    'HTTP_HOST' => 'clima.example.test',
+    'HTTPS' => 'off',
+    'HTTP_X_FORWARDED_PROTO' => 'https',
+    'REMOTE_ADDR' => '127.0.0.1',
+    'HTTP_CF_CONNECTING_IP' => '198.51.100.12',
+    'HTTP_X_FORWARDED_FOR' => '203.0.113.99',
+]);
+climaRecommendationValidateRequestMetadata($renderServer);
+recommendationEndpointTest(true, 'Render HTTPS works when PHP HTTPS is off and the same-origin request has valid platform headers');
+
+foreach ([
+    [array_diff_key($renderServer, ['HTTP_CF_CONNECTING_IP' => true]), 'Missing Cloudflare identity is rejected, even when X-Forwarded-Proto is present'],
+    [array_replace($renderServer, ['HTTP_CF_CONNECTING_IP' => 'not-an-ip']), 'Malformed Cloudflare client identity is rejected on Render'],
+    [array_replace($renderServer, ['HTTP_X_FORWARDED_PROTO' => 'http']), 'HTTP forwarded protocol is rejected on Render'],
+    [array_replace($renderServer, ['HTTP_X_FORWARDED_PROTO' => 'https, http']), 'Conflicting forwarded protocol values are rejected on Render'],
+    [array_replace($renderServer, ['HTTP_ORIGIN' => 'https://attacker.example']), 'Cross-origin Render requests remain rejected'],
+] as [$server, $name]) {
+    recommendationEndpointRejects(
+        static fn () => climaRecommendationValidateRequestMetadata($server),
+        $name,
+        403
+    );
+}
+
+putenv('RENDER');
+$localHttpServer = array_replace($validServer, [
+    'HTTP_ORIGIN' => 'http://localhost:8000',
+    'HTTP_HOST' => 'localhost:8000',
+    'HTTPS' => 'off',
+]);
+unset($localHttpServer['HTTP_X_FORWARDED_PROTO'], $localHttpServer['REMOTE_ADDR'], $localHttpServer['HTTP_CF_CONNECTING_IP']);
+climaRecommendationValidateRequestMetadata($localHttpServer);
+recommendationEndpointTest(true, 'Same-origin local HTTP remains compatible');
+putenv($originalRender === false ? 'RENDER' : 'RENDER=' . $originalRender);
+putenv($originalTrustedProxies === false ? 'CLIMA_TRUSTED_PROXIES' : 'CLIMA_TRUSTED_PROXIES=' . $originalTrustedProxies);
 
 $cityParameters = climaRecommendationCacheParameters($cityRequest);
 $expectedCityParameters = ['weather_query' => 'q=' . urlencode('Klaipėda'), 'units' => 'metric'];

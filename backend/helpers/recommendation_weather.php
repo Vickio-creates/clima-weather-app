@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/weather_api_cache.php';
 require_once __DIR__ . '/weather_forecast.php';
+require_once __DIR__ . '/auth_security.php';
 
 const CLIMA_RECOMMENDATION_REQUEST_MAX_BYTES = 4096;
 const CLIMA_RECOMMENDATION_PYTHON_TIMEOUT_SECONDS = 5;
@@ -218,37 +219,10 @@ function climaRecommendationValidateRequestMetadata(array $server): void
     }
 }
 
-/** Compare Origin to the direct request authority; forwarded headers are not trusted here. */
+/** Reuse the shared same-origin check, including its validated Render HTTPS handling. */
 function climaRecommendationHasValidRequestOrigin(array $server): bool
 {
-    $origin = $server['HTTP_ORIGIN'] ?? null;
-    $host = $server['HTTP_HOST'] ?? null;
-    if (!is_string($origin) || !is_string($host) || $origin === '' || $host === '') return false;
-
-    $isHttps = isset($server['HTTPS']) && $server['HTTPS'] !== '' && $server['HTTPS'] !== 'off';
-    $scheme = $isHttps ? 'https' : 'http';
-    $originParts = parse_url($origin);
-    $requestParts = parse_url($scheme . '://' . $host);
-    if (!is_array($originParts) || !is_array($requestParts)) return false;
-
-    if (
-        isset($originParts['user']) || isset($originParts['pass']) || isset($originParts['path']) ||
-        isset($originParts['query']) || isset($originParts['fragment']) ||
-        isset($requestParts['user']) || isset($requestParts['pass']) || isset($requestParts['path']) ||
-        isset($requestParts['query']) || isset($requestParts['fragment']) ||
-        strtolower((string) ($originParts['scheme'] ?? '')) !== $scheme
-    ) return false;
-
-    $originHost = strtolower((string) ($originParts['host'] ?? ''));
-    $requestHost = strtolower((string) ($requestParts['host'] ?? ''));
-    $defaultPort = $isHttps ? 443 : 80;
-    if (
-        $originHost === '' || $originHost !== $requestHost ||
-        (int) ($originParts['port'] ?? $defaultPort) !== (int) ($requestParts['port'] ?? $defaultPort)
-    ) return false;
-
-    return !array_key_exists('HTTP_SEC_FETCH_SITE', $server)
-        || $server['HTTP_SEC_FETCH_SITE'] === 'same-origin';
+    return climaAuthHasValidRequestOrigin($server);
 }
 
 function climaRecommendationReadRequestBody(): string
