@@ -574,7 +574,15 @@ assert.match(assistantCss, /@media \(max-width: 640px\)[\s\S]*?\.assistant-recom
 assert.match(assistantCss, /@media \(max-width: 380px\)[\s\S]*?\.assistant-recommendation-items\s*\{[^}]*minmax\(0, 1fr\)/);
 assert.match(assistantCss, /@media \(max-width: 640px\)[\s\S]*?\.assistant-recommendation-item-card\s*\{[^}]*flex-direction:\s*column/);
 assert.match(assistantCss, /\.assistant-recommendation-item-card span\s*\{[^}]*word-break:\s*normal/);
-assert.match(assistantCss, /\.assistant-recommendation-group:not\(\.assistant-recommendation-group-with-items\)[\s\S]*?max-width:\s*320px/);
+assert.match(assistantCss, /\.assistant-recommendation-group-with-items\s*\{[^}]*container-type:\s*inline-size/);
+assert.match(assistantCss, /@container \(max-width:\s*560px\)[\s\S]*?\.assistant-recommendation-items\s*\{[^}]*repeat\(2, minmax\(0, 1fr\)\)[\s\S]*?\.assistant-recommendation-item-card\s*\{[^}]*flex-direction:\s*column/);
+assert.match(assistantCss, /@container \(max-width:\s*340px\)[\s\S]*?\.assistant-recommendation-items\s*\{[^}]*minmax\(0, 1fr\)/);
+assert.doesNotMatch(assistantCss, /\.assistant-recommendation-group:not\(\.assistant-recommendation-group-with-items\)[\s\S]*?max-width:\s*320px/);
+assert.match(assistantCss, /\.assistant-recommendation-groups\s*\{[^}]*minmax\(min\(100%,\s*300px\),\s*1fr\)/);
+assert.match(assistantCss, /\.assistant-recommendation-groups\s*\{[^}]*min-width:\s*0/);
+assert.match(assistantCss, /\.assistant-recommendation-group\s*\{[^}]*min-width:\s*0/);
+assert.match(assistantCss, /\.assistant-recommendation-group-with-items\s*\{[^}]*grid-column:\s*1\s*\/\s*-1/);
+assert.match(assistantCss, /@media \(max-width:\s*640px\)[\s\S]*?\.assistant-recommendation-groups\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/);
 const assistantResponsiveCss = fs.readFileSync("style/assistant/assistant-responsive.css", "utf8");
 assert.match(assistantResponsiveCss, /@media \(max-width: 640px\)[\s\S]*?\.assistant-shell \.app-sidebar[\s\S]*?\.sidebar-nav[\s\S]*?overflow-x:\s*auto/);
 assert.match(assistantResponsiveCss, /@media \(max-width: 640px\)[\s\S]*?\.assistant-weather-panel[\s\S]*?grid-template-columns:\s*repeat\(2/);

@@ -70,29 +70,54 @@ async function loadPreviewWeather(city) {
     const response = await fetch(`api.php?city=${encodeURIComponent(city)}`);
     const data = await response.json();
 
-    if (!response.ok) {
-      detailEl.textContent = data.error || "Could not load weather.";
+    // The preview is public, so it displays only validated weather and no fabricated advice.
+    if (
+      !response.ok ||
+      !data ||
+      typeof data !== "object" ||
+      Array.isArray(data) ||
+      typeof data.city !== "string" ||
+      !data.city.trim() ||
+      typeof data.country !== "string" ||
+      !data.country.trim() ||
+      typeof data.temperature !== "number" ||
+      !Number.isFinite(data.temperature) ||
+      typeof data.condition !== "string" ||
+      !data.condition.trim() ||
+      (data.feelsLike !== null &&
+        data.feelsLike !== undefined &&
+        (typeof data.feelsLike !== "number" || !Number.isFinite(data.feelsLike)))
+    ) {
+      setPreviewWeatherUnavailable("Current weather is temporarily unavailable.");
       return;
     }
 
     locationEl.textContent = `${data.city}, ${data.country}`;
     tempEl.textContent = `${data.temperature}°C`;
+    wearEl.textContent = "Personalized recommendations are available in Clima.";
+    umbrellaEl.textContent = "Check the forecast in Clima.";
 
-    const conditionLabel = formatConditionLabel(data.condition, data.description);
-    detailEl.textContent = `${conditionLabel} · Feels like ${data.feelsLike}°C`;
-
-    wearEl.textContent = window.getWearRecommendation
-      ? getWearRecommendation(data.temperature, data.condition)
-      : "Light layers";
-    umbrellaEl.textContent = window.getUmbrellaRecommendation
-      ? getUmbrellaRecommendation(data.condition)
-      : "Check the forecast";
+    const description = typeof data.description === "string" ? data.description : "";
+    const conditionLabel = formatConditionLabel(data.condition, description);
+    const feelsLikeLabel = Number.isFinite(data.feelsLike)
+      ? `Feels like ${data.feelsLike}°C`
+      : "Feels-like temperature unavailable";
+    detailEl.textContent = `${conditionLabel} · ${feelsLikeLabel}`;
 
     const iconName = window.getWeatherIcon ? getWeatherIcon(data.condition) : "cloud";
     iconWrapper.innerHTML = `<i data-lucide="${iconName}"></i>`;
     if (window.lucide) lucide.createIcons();
-  } catch (error) {
-    console.error("Preview weather error:", error);
-    detailEl.textContent = "Live preview available when the app server is running.";
+  } catch {
+    setPreviewWeatherUnavailable("Current weather is temporarily unavailable.");
   }
+}
+
+function setPreviewWeatherUnavailable(message) {
+  document.querySelector("#preview-location").textContent = "Weather unavailable";
+  document.querySelector("#preview-temp").textContent = "--°C";
+  document.querySelector("#preview-detail").textContent = message;
+  document.querySelector("#preview-wear").textContent = "Personalized recommendations are available in Clima.";
+  document.querySelector("#preview-umbrella").textContent = "Forecast guidance is unavailable.";
+  document.querySelector("#preview-icon-wrapper").innerHTML = '<i data-lucide="cloud-off"></i>';
+  if (window.lucide) lucide.createIcons();
 }

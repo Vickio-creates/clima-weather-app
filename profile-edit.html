@@ -5,6 +5,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Clima — Edit Personal Info</title>
+    <link rel="icon" type="image/svg+xml" href="assets/images/clima-favicon.svg" />
 
     <!-- Main app styles -->
     <link rel="stylesheet" href="style/app-pages.css" />
@@ -164,7 +165,7 @@
 
                                 <label class="profile-form-field" for="edit-activity">
                                     <span>Main daily activity</span>
-                                    <select id="edit-activity">
+                                    <select id="edit-activity" aria-describedby="edit-activity-help">
                                         <option value="">Not selected</option>
                                         <option value="Walking">Walking</option>
                                         <option value="Studying">Studying</option>
@@ -173,6 +174,7 @@
                                         <option value="Sport">Sport</option>
                                         <option value="Travel">Travel</option>
                                     </select>
+                                    <small class="form-help-text" id="edit-activity-help">Select the activity you regularly perform during your day, such as walking or studying.</small>
                                 </label>
 
                                 <label class="profile-form-field profile-form-field-full" for="edit-bio">

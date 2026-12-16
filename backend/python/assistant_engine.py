@@ -2388,13 +2388,17 @@ def handle_rain(
             if condition.strip()
             else None
         )
+        partial_forecast = target_day.get("coverage") == "partial"
         source = (
             f"The available forecast intervals for {day_label}{location_phrase}"
-            if target_day.get("coverage") == "partial"
+            if partial_forecast
             else f"The forecast for {day_label}{location_phrase}"
         )
+        # Partial coverage names plural intervals, so its verb must also be plural.
+        show_verb = "show" if partial_forecast else "shows"
+        report_verb = "report" if partial_forecast else "reports"
         if condition_text and is_forecast_precipitation_condition(condition_text):
-            fact = f"{source} shows {condition_text}"
+            fact = f"{source} {show_verb} {condition_text}"
             if probability is not None:
                 probability_kind = (
                     "rain"
@@ -2410,7 +2414,7 @@ def handle_rain(
             fact += "."
         elif rain_amount is not None and rain_amount > 0:
             fact = (
-                f"{source} report {format_weather_number(rain_amount)} mm of rainfall in total"
+                f"{source} {report_verb} {format_weather_number(rain_amount)} mm of rainfall in total"
             )
             if probability is not None:
                 fact += (

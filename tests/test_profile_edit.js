@@ -98,8 +98,13 @@ function submit(page) {
 async function run() {
   const frontendSource = fs.readFileSync(path.join(root, "scripts/clima-pages.js"), "utf8");
   const markup = fs.readFileSync(path.join(root, "profile-edit.html"), "utf8");
+  const profileMarkup = fs.readFileSync(path.join(root, "profile.html"), "utf8");
   assert.doesNotMatch(frontendSource, /Klaipėda/);
   assert.doesNotMatch(markup, /placeholder="Klaipėda"|data-user-location>Klaipėda/);
+  assert.match(markup, /Select the activity you regularly perform during your day, such as walking or studying\./);
+  assert.match(markup, /<option value="Walking">Walking<\/option>[\s\S]*?<option value="Studying">Studying<\/option>/);
+  assert.match(profileMarkup, /Select the categories that best describe your lifestyle or daily role, such as student, office worker or outdoor worker\./);
+  assert.match(profileMarkup, /data-preference-group="activities"[\s\S]*?Student[\s\S]*?Office Worker[\s\S]*?Outdoor Worker/);
 
   const emptyLocation = createPage(profile(""));
   assert.equal(emptyLocation.fields["#edit-activity"].value, "", "an unselected activity remains unselected during form initialization");

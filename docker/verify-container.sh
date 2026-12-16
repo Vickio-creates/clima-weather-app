@@ -124,6 +124,7 @@ for path in \
     /style/output.css /style/main.css /scripts/app.js /scripts/location-context.js \
     /style/onboarding-progress.css \
     /assets/images/landing-page.png \
+    /assets/images/clima-favicon.svg \
     /assets/images/recommendations/accessories/umbrella.webp; do
     status="$(request_status "$path")"
     [ "$status" = "200" ] || fail "required public page or asset was not served: $path"
@@ -136,6 +137,12 @@ case "$onboarding_style_type" in
 esac
 pass 'required public pages, styles, scripts, onboarding routes, and image assets are served'
 pass 'onboarding progress asset is served with a CSS content type'
+favicon_content_type="$(request_content_type /assets/images/clima-favicon.svg)"
+case "$favicon_content_type" in
+    image/svg+xml*) ;;
+    *) fail 'Clima favicon was not served with an SVG content type' ;;
+esac
+pass 'Clima favicon is served from the public image asset path'
 
 # A GET to the intentionally public login endpoint is rejected by its existing method guard before database access.
 status="$(request_status /backend/auth/login.php)"

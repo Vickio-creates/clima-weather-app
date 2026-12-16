@@ -1068,6 +1068,47 @@ class TestAssistantEngine(unittest.TestCase):
         self.assertNotIn("guaranteed", result["reply"].lower())
         self.assertNotIn("will definitely", result["reply"].lower())
 
+    def test_forecast_rain_templates_match_singular_and_plural_subjects(self):
+        cases = [
+            (
+                {"date": "2026-11-20", "condition": "Rain", "description": "light rain", "pop": 25},
+                "complete",
+                "The forecast for tomorrow",
+                "shows light rain",
+            ),
+            (
+                {"date": "2026-11-20", "condition": "Rain", "description": "light rain", "pop": 25},
+                "partial",
+                "The available forecast intervals for tomorrow",
+                "show light rain",
+            ),
+            (
+                {"date": "2026-11-20", "condition": "Clouds", "description": "overcast clouds", "pop": 25, "rainAmount": 0.6},
+                "complete",
+                "The forecast for tomorrow",
+                "reports 0.6 mm of rainfall",
+            ),
+            (
+                {"date": "2026-11-20", "condition": "Clouds", "description": "overcast clouds", "pop": 25, "rainAmount": 0.6},
+                "partial",
+                "The available forecast intervals for tomorrow",
+                "report 0.6 mm of rainfall",
+            ),
+        ]
+
+        for record, coverage, subject, verb_phrase in cases:
+            with self.subTest(subject=subject, verb_phrase=verb_phrase):
+                result = process_assistant_request({
+                    "prompt": "Will it rain tomorrow?",
+                    "location": self.base_location,
+                    "weather": self.base_weather,
+                    "forecast": [{**record, "coverage": coverage}],
+                    "locationLocalDate": "2026-11-19",
+                    "user": self.base_user,
+                })
+                self.assertIn(subject.lower(), result["reply"].lower())
+                self.assertIn(verb_phrase.lower(), result["reply"].lower())
+
     # 66. A forecast without a condition does not invent a clear or variable sky.
     def test_66_forecast_omits_missing_condition_but_keeps_valid_zero_temperature(self):
         result = process_assistant_request({
